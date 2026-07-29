@@ -1,0 +1,49 @@
+PASS: controlled constant-vs-dynamic CRG gait comparison
+
+[constant]
+profile=legacy
+force_mean_core_N=5.000000000
+force_range_core_N=[5.000000000, 5.000000000]
+force_impulse_Ns=110.000000000
+completed_steps=8
+final_actual_mm=48.395820239
+final_planned_mm=50.861727562
+tracking_percent=95.151742890
+max_lateral_mm=1.004158731
+min_base_z_m=0.710014932
+min_com_z_m=0.656953785
+solver_nonzero_percent=2.485000000
+solver_longest_nonzero_ms=38.000
+
+[dynamic]
+profile=collaborative_transport_phased
+force_mean_core_N=5.000000000
+force_range_core_N=[4.500000000, 5.500000000]
+force_impulse_Ns=110.000000000
+completed_steps=8
+final_actual_mm=48.897982435
+final_planned_mm=51.340979544
+tracking_percent=95.241623492
+max_lateral_mm=1.029711236
+min_base_z_m=0.710016868
+min_com_z_m=0.656960062
+solver_nonzero_percent=2.445000000
+solver_longest_nonzero_ms=40.000
+
+[comparison]
+impulse_delta_Ns=0.000000000000
+actual_forward_delta_mm=0.502162196
+planned_forward_delta_mm=0.479251983
+dynamic_force_range_N=1.000000000
+dynamic_crg_range_mm=1.919426863
+dynamic_command_vx_range_mm_per_s=2.207347748
+dynamic_stride_range_mm=3.500000000
+dynamic_profile_window_s=[8.999999999999675, 17.000000000001457]
+dynamic_profile_force_range_N=1.000000000
+dynamic_profile_crg_range_mm=1.249924995
+dynamic_profile_command_vx_range_mm_per_s=1.437421312
+dynamic_profile_stride_range_mm=2.756960758
+
+[artifacts]
+constant=crg_constant_force_evidence.png,crg_constant_force_evidence.pdf
+dynamic=crg_dynamic_force_evidence.png,crg_dynamic_force_evidence.pdf

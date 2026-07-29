@@ -49,6 +49,7 @@
 #include <hrp4_locomotion/globals.h>
 
 #include <hrp4_locomotion/EstimateForce.hpp>
+#include <hrp4_locomotion/CollaborativeTransportForceProfile.hpp>
 #include <hrp4_locomotion/ComplianceReferenceGenerator.hpp>
 
 bool isTotalBodyLoopClosed = false;
@@ -1417,6 +1418,10 @@ int main(const int argc, const char* argv[]) {
   bool external_force_duration_user_set = false;
   double external_force_ramp_sec = 0.2;
   std::vector<ExternalFxSegment> external_fx_segments;
+  bool enable_collaborative_transport_force_profile = false;
+  bool collaborative_transport_force_parameter_user_set = false;
+  labrob::CollaborativeTransportForceProfile::Parameters
+      collaborative_transport_force_parameters;
   bool enable_waist_yaw_sine_test = false;
   double waist_yaw_test_amp_nm = 0.0;
   double waist_yaw_test_freq_hz = 1.0;
@@ -1520,6 +1525,30 @@ int main(const int argc, const char* argv[]) {
       external_fx_segments.push_back(segment);
       enable_external_left_force_test = true;
       enable_external_right_force_test = true;
+    } else if (a == "--collaborative-transport-force-profile") {
+      enable_collaborative_transport_force_profile = true;
+      enable_external_left_force_test = true;
+      enable_external_right_force_test = true;
+    } else if (a == "--collaborative-force-mean" &&
+               i + 1 < argc) {
+      collaborative_transport_force_parameter_user_set = true;
+      if (!parse_finite_double_argument(
+              "--collaborative-force-mean",
+              argv[++i],
+              collaborative_transport_force_parameters
+                  .mean_force_newton)) {
+        return -1;
+      }
+    } else if (a == "--collaborative-force-variation" &&
+               i + 1 < argc) {
+      collaborative_transport_force_parameter_user_set = true;
+      if (!parse_finite_double_argument(
+              "--collaborative-force-variation",
+              argv[++i],
+              collaborative_transport_force_parameters
+                  .variation_amplitude_newton)) {
+        return -1;
+      }
     } else if (a == "--external-left-fz" && i + 1 < argc) {
       enable_external_left_force_test = true;
       if (!parse_finite_double_argument(
@@ -1893,6 +1922,12 @@ int main(const int argc, const char* argv[]) {
             << "  --external-fx-segment <duration_sec> <left_fx_N> <right_fx_N>\n"
             << "    Repeat for a piecewise-constant fx profile. Internal boundaries are steps;\n"
             << "    the outer ramp applies only to the first load and final unload.\n"
+            << "  --collaborative-transport-force-profile\n"
+            << "    Applies the same continuously varying forward force to both hands.\n"
+            << "    Default phases are 5 N cruise -> smooth 5.5 N lead -> smooth 4.5 N\n"
+            << "    correction -> 5 N recovery; all internal transitions are C2-continuous.\n"
+            << "  --collaborative-force-mean <N>\n"
+            << "  --collaborative-force-variation <N>\n"
             << "Torso/waist tracking options:\n"
             << "  --torso-spring-kp <value> (sets roll/pitch/yaw kp)\n"
             << "  --torso-spring-kd <value> (sets roll/pitch/yaw kd)\n"
@@ -1946,7 +1981,8 @@ int main(const int argc, const char* argv[]) {
             << "    In MuJoCo this uses the known applied wrist wrench as the CRG input.\n"
             << "    Requires --torso-compliance-wbc-test with its existing known-wrench feedforward,\n"
             << "    plus either explicit --external-left/right-fx or repeated\n"
-            << "    --external-fx-segment entries, with every hand value in [0, 8] N.\n"
+            << "    --external-fx-segment entries, or --collaborative-transport-force-profile;\n"
+            << "    every generated hand value must remain in [0, 8] N.\n"
             << "    Phase 3 rejects lateral/vertical force and direct wrist torque inputs.\n"
             << "    --auto-save-logs writes the streamed values to /tmp/crg_gait_input.txt.\n"
             << "  --gait-test-both-hands-dx <m>\n"
@@ -2025,14 +2061,64 @@ int main(const int argc, const char* argv[]) {
   constexpr double gait_profile_tick_sec = 0.002;
   const bool use_segmented_fx_profile =
       !external_fx_segments.empty();
+  const bool use_collaborative_transport_force_profile =
+      enable_collaborative_transport_force_profile;
   const bool legacy_fx_requested =
       external_left_fx_set || external_right_fx_set;
+  if (collaborative_transport_force_parameter_user_set &&
+      !use_collaborative_transport_force_profile) {
+    std::cerr
+        << "The --collaborative-force-* parameters require "
+        << "--collaborative-transport-force-profile."
+        << std::endl;
+    return -1;
+  }
+  if (use_collaborative_transport_force_profile &&
+      (use_segmented_fx_profile || legacy_fx_requested)) {
+    std::cerr
+        << "--collaborative-transport-force-profile is mutually exclusive "
+        << "with --external-fx-segment and --external-left/right-fx."
+        << std::endl;
+    return -1;
+  }
   if (use_segmented_fx_profile &&
       (legacy_fx_requested || external_force_duration_user_set)) {
     std::cerr
         << "--external-fx-segment is mutually exclusive with "
         << "--external-left/right-fx and --external-force-duration."
         << std::endl;
+    return -1;
+  }
+
+  labrob::CollaborativeTransportForceProfile
+      collaborative_transport_force_profile;
+  try {
+    collaborative_transport_force_profile.setParameters(
+        collaborative_transport_force_parameters);
+  } catch (const std::invalid_argument& error) {
+    std::cerr
+        << "Invalid collaborative transport force profile: "
+        << error.what() << std::endl;
+    return -1;
+  }
+  if (use_collaborative_transport_force_profile &&
+      (collaborative_transport_force_profile
+               .unconstrainedMinimumForceNewtons() <
+           -crg_gait_zero_wrench_tolerance ||
+       collaborative_transport_force_profile
+               .unconstrainedMaximumForceNewtons() >
+           crg_gait_max_forward_force_n +
+               crg_gait_zero_wrench_tolerance)) {
+    std::cerr
+        << "The collaborative transport profile's conservative force "
+        << "range must remain inside [0, "
+        << crg_gait_max_forward_force_n << "] N; configured range is ["
+        << collaborative_transport_force_profile
+               .unconstrainedMinimumForceNewtons()
+        << ", "
+        << collaborative_transport_force_profile
+               .unconstrainedMaximumForceNewtons()
+        << "] N." << std::endl;
     return -1;
   }
 
@@ -2095,6 +2181,18 @@ int main(const int argc, const char* argv[]) {
                 crg_gait_zero_wrench_tolerance));
     }
     external_force_duration_sec = cumulative_duration_sec;
+  } else if (use_collaborative_transport_force_profile) {
+    external_fx_profile_last_change_offset_sec =
+        external_force_duration_sec;
+    external_fx_profile_max_force_n =
+        collaborative_transport_force_profile
+            .unconstrainedMaximumForceNewtons();
+    external_fx_profile_has_positive_force =
+        external_fx_profile_max_force_n >
+        crg_gait_zero_wrench_tolerance;
+    external_fx_profile_has_dwell_sized_segment =
+        external_force_duration_sec >=
+        crg_gait_activation_dwell_sec;
   } else {
     external_fx_profile_has_dwell_sized_segment =
         external_force_duration_sec >=
@@ -2134,16 +2232,20 @@ int main(const int argc, const char* argv[]) {
   }
   if (enable_crg_guided_gait_test &&
       !((external_left_fx_set && external_right_fx_set) ||
-        use_segmented_fx_profile)) {
+        use_segmented_fx_profile ||
+        use_collaborative_transport_force_profile)) {
     std::cerr
         << "--gait-from-crg currently requires explicit "
-        << "--external-left/right-fx inputs or at least one "
-        << "--external-fx-segment." << std::endl;
+        << "--external-left/right-fx inputs, at least one "
+        << "--external-fx-segment, or "
+        << "--collaborative-transport-force-profile."
+        << std::endl;
     return -1;
   }
   if (enable_crg_guided_gait_test &&
       (!external_fx_profile_has_positive_force ||
        (!use_segmented_fx_profile &&
+        !use_collaborative_transport_force_profile &&
         (external_left_fx_newton < 0.0 ||
          external_right_fx_newton < 0.0 ||
          external_left_fx_newton >
@@ -2152,7 +2254,7 @@ int main(const int argc, const char* argv[]) {
              crg_gait_max_forward_force_n)))) {
     std::cerr
         << "--gait-from-crg phase 3 requires at least one positive forward "
-        << "wrist force, with each explicit fx in [0, "
+        << "wrist force, with each generated fx in [0, "
         << crg_gait_max_forward_force_n << "] N." << std::endl;
     return -1;
   }
@@ -2271,6 +2373,28 @@ int main(const int argc, const char* argv[]) {
           profile_is_tick_aligned &&
           is_tick_aligned(segment.duration_sec);
     }
+    if (use_collaborative_transport_force_profile) {
+      profile_is_tick_aligned =
+          profile_is_tick_aligned &&
+          is_tick_aligned(
+              collaborative_transport_force_parameters
+                  .initial_hold_sec) &&
+          is_tick_aligned(
+              collaborative_transport_force_parameters
+                  .rise_sec) &&
+          is_tick_aligned(
+              collaborative_transport_force_parameters
+                  .high_hold_sec) &&
+          is_tick_aligned(
+              collaborative_transport_force_parameters
+                  .high_to_low_sec) &&
+          is_tick_aligned(
+              collaborative_transport_force_parameters
+                  .low_hold_sec) &&
+          is_tick_aligned(
+              collaborative_transport_force_parameters
+                  .recovery_sec);
+    }
     if (!profile_is_tick_aligned) {
       std::cerr
           << "--gait-from-crg force timing must align with the "
@@ -2297,6 +2421,13 @@ int main(const int argc, const char* argv[]) {
       timing_fits_int64 =
           timing_fits_int64 &&
           tick_count_fits_int64(segment.duration_sec);
+    }
+    if (use_collaborative_transport_force_profile) {
+      timing_fits_int64 =
+          timing_fits_int64 &&
+          tick_count_fits_int64(
+              collaborative_transport_force_profile
+                  .minimumProfileDurationSec());
     }
     const long double start_ticks =
         static_cast<long double>(external_force_start_sec) /
@@ -2376,6 +2507,12 @@ int main(const int argc, const char* argv[]) {
                   crg_gait_zero_wrench_tolerance));
       }
       external_force_duration_sec = cumulative_duration_sec;
+    } else if (use_collaborative_transport_force_profile) {
+      external_fx_profile_last_change_offset_sec =
+          external_force_duration_sec;
+      external_fx_profile_has_dwell_sized_segment =
+          external_force_duration_sec >=
+          crg_gait_activation_dwell_sec;
     } else {
       external_fx_profile_has_dwell_sized_segment =
           external_force_duration_sec >=
@@ -2412,6 +2549,21 @@ int main(const int argc, const char* argv[]) {
     std::cout
         << "[WARN] No force segment is at least 250 ms. This is a "
         << "rejection-only impulse profile; no plan submission is expected."
+        << std::endl;
+  }
+  if (use_collaborative_transport_force_profile &&
+      external_force_duration_sec <
+          collaborative_transport_force_profile
+                  .minimumProfileDurationSec() +
+              external_force_ramp_sec) {
+    std::cout
+        << "[WARN] Collaborative transport force duration is shorter than "
+        << "the complete lead/correction/recovery phases plus final unload; "
+        << "use at least "
+        << collaborative_transport_force_profile
+                   .minimumProfileDurationSec() +
+               external_force_ramp_sec
+        << " s for a representative experiment."
         << std::endl;
   }
   if (use_segmented_fx_profile) {
@@ -2696,14 +2848,63 @@ int main(const int argc, const char* argv[]) {
                   << "external_force_ramp_sec="
                   << external_force_ramp_sec << "\n"
                   << "external_fx_profile_mode="
-                  << (use_segmented_fx_profile ? "segmented" : "legacy")
+                  << (use_segmented_fx_profile
+                          ? "segmented"
+                          : (use_collaborative_transport_force_profile
+                                 ? "collaborative_transport_phased"
+                                 : "legacy"))
                   << "\n"
                   << "external_fx_profile_segment_count="
                   << (use_segmented_fx_profile
                           ? external_fx_segments.size()
-                          : static_cast<std::size_t>(
-                                enable_external_left_force_test ||
-                                enable_external_right_force_test))
+                          : (use_collaborative_transport_force_profile
+                                 ? static_cast<std::size_t>(0)
+                                 : static_cast<std::size_t>(
+                                       enable_external_left_force_test ||
+                                       enable_external_right_force_test)))
+                  << "\n"
+                  << "collaborative_force_mean_n="
+                  << collaborative_transport_force_parameters
+                         .mean_force_newton
+                  << "\n"
+                  << "collaborative_force_variation_n="
+                  << collaborative_transport_force_parameters
+                         .variation_amplitude_newton
+                  << "\n"
+                  << "collaborative_force_initial_hold_sec="
+                  << collaborative_transport_force_parameters
+                         .initial_hold_sec
+                  << "\n"
+                  << "collaborative_force_rise_sec="
+                  << collaborative_transport_force_parameters
+                         .rise_sec
+                  << "\n"
+                  << "collaborative_force_high_hold_sec="
+                  << collaborative_transport_force_parameters
+                         .high_hold_sec
+                  << "\n"
+                  << "collaborative_force_high_to_low_sec="
+                  << collaborative_transport_force_parameters
+                         .high_to_low_sec
+                  << "\n"
+                  << "collaborative_force_low_hold_sec="
+                  << collaborative_transport_force_parameters
+                         .low_hold_sec
+                  << "\n"
+                  << "collaborative_force_recovery_sec="
+                  << collaborative_transport_force_parameters
+                         .recovery_sec
+                  << "\n"
+                  << "collaborative_force_profile_phase_count=7"
+                  << "\n"
+                  << "external_fx_profile_conservative_min_n="
+                  << (use_collaborative_transport_force_profile
+                          ? collaborative_transport_force_profile
+                                .unconstrainedMinimumForceNewtons()
+                          : 0.0)
+                  << "\n"
+                  << "external_fx_profile_conservative_max_n="
+                  << external_fx_profile_max_force_n
                   << "\n";
   double metadata_segment_end_sec = external_force_start_sec;
   for (std::size_t index = 0;
@@ -2722,6 +2923,7 @@ int main(const int argc, const char* argv[]) {
         << segment.right_fx_newton << "\n";
   }
   if (!use_segmented_fx_profile &&
+      !use_collaborative_transport_force_profile &&
       (enable_external_left_force_test ||
        enable_external_right_force_test)) {
     metadata_stream
@@ -3299,6 +3501,7 @@ int main(const int argc, const char* argv[]) {
     return -1;
   }
   if (!use_segmented_fx_profile &&
+      !use_collaborative_transport_force_profile &&
       (enable_external_left_force_test ||
        enable_external_left_torque_test)) {
     std::cout << "External MuJoCo wrench test enabled on left wrist: F = ["
@@ -3313,6 +3516,7 @@ int main(const int argc, const char* argv[]) {
     }
   }
   if (!use_segmented_fx_profile &&
+      !use_collaborative_transport_force_profile &&
       (enable_external_right_force_test ||
        enable_external_right_torque_test)) {
     std::cout << "External MuJoCo wrench test enabled on right wrist: F = ["
@@ -3344,6 +3548,30 @@ int main(const int argc, const char* argv[]) {
           << segment.right_fx_newton << "] N" << std::endl;
       segment_start_sec = segment_end_sec;
     }
+  }
+  if (use_collaborative_transport_force_profile) {
+    std::cout
+        << "C2-continuous collaborative-transport force profile enabled: "
+        << "left=right, nominal="
+        << collaborative_transport_force_parameters.mean_force_newton
+        << " N, high/low=["
+        << collaborative_transport_force_parameters.mean_force_newton +
+               collaborative_transport_force_parameters
+                   .variation_amplitude_newton
+        << ", "
+        << collaborative_transport_force_parameters.mean_force_newton -
+               collaborative_transport_force_parameters
+                   .variation_amplitude_newton
+        << "] N, internal phases finish at "
+        << collaborative_transport_force_profile
+               .minimumProfileDurationSec()
+        << " s; configured range=["
+        << collaborative_transport_force_profile
+               .unconstrainedMinimumForceNewtons()
+        << ", "
+        << collaborative_transport_force_profile
+               .unconstrainedMaximumForceNewtons()
+        << "] N." << std::endl;
   }
   if (enable_external_left_force_test || enable_external_right_force_test ||
       enable_external_left_torque_test || enable_external_right_torque_test) {
@@ -3650,7 +3878,24 @@ int main(const int argc, const char* argv[]) {
           external_force_target_right_tz =
               external_right_tz_newton_meter;
 
-          if (use_segmented_fx_profile) {
+          if (use_collaborative_transport_force_profile) {
+            const double profile_elapsed_sec =
+                enable_crg_guided_gait_test
+                    ? static_cast<double>(
+                          current_force_tick -
+                          external_force_start_tick) *
+                          gait_profile_tick_sec
+                    : mj_data_ptr->time - force_window_start;
+            const auto collaborative_sample =
+                collaborative_transport_force_profile.evaluate(
+                    profile_elapsed_sec);
+            external_force_segment_index =
+                collaborative_sample.phase_index;
+            external_force_target_left_fx =
+                collaborative_sample.left_fx_newton;
+            external_force_target_right_fx =
+                collaborative_sample.right_fx_newton;
+          } else if (use_segmented_fx_profile) {
             if (enable_crg_guided_gait_test) {
               const int64_t profile_elapsed_tick =
                   current_force_tick - external_force_start_tick;

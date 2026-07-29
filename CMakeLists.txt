@@ -86,6 +86,7 @@ set(hpipm_LIBRARIES hpipm)
 
 add_library(
   WalkingControllerLibrary STATIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/CollaborativeTransportForceProfile.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ComplianceReferenceGenerator.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/DiscreteLIPDynamics.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/DoubleSupportConfiguration.cpp
@@ -221,6 +222,18 @@ target_link_libraries(validate_crg_online_gait_pipeline
   ${CASADI_LIBRARY}
 )
 
+add_executable(validate_collaborative_transport_force_profile
+  tools/validate_collaborative_transport_force_profile.cpp
+)
+target_include_directories(validate_collaborative_transport_force_profile
+  PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+target_link_libraries(validate_collaborative_transport_force_profile
+  WalkingControllerLibrary
+  ${CASADI_LIBRARY}
+)
+
 add_test(
   NAME validate_interaction_guided_footstep_adjuster
   COMMAND validate_interaction_guided_footstep_adjuster
@@ -232,4 +245,8 @@ add_test(
 add_test(
   NAME validate_crg_online_gait_pipeline
   COMMAND validate_crg_online_gait_pipeline
+)
+add_test(
+  NAME validate_collaborative_transport_force_profile
+  COMMAND validate_collaborative_transport_force_profile
 )
