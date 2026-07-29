@@ -2,6 +2,7 @@ cmake_minimum_required(VERSION 3.16...3.30)
 project(pinocchio_example)
 
 set(CMAKE_CXX_STANDARD 17)
+enable_testing()
 
 include_directories(/usr/local/include/ddscxx)
 
@@ -89,6 +90,7 @@ add_library(
     ${CMAKE_CURRENT_SOURCE_DIR}/src/DiscreteLIPDynamics.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/DoubleSupportConfiguration.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/FootstepPlanElement.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/InteractionGuidedFootstepAdjuster.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ISMPC.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/JsonConverter.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/LIPSimulator.cpp
@@ -175,4 +177,59 @@ target_include_directories(validate_torso_compliance_qp
 target_link_libraries(validate_torso_compliance_qp
   WalkingControllerLibrary
   ${CASADI_LIBRARY}
+)
+
+add_executable(validate_interaction_guided_footstep_adjuster
+  tools/validate_interaction_guided_footstep_adjuster.cpp
+)
+target_include_directories(validate_interaction_guided_footstep_adjuster
+  PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+target_link_libraries(validate_interaction_guided_footstep_adjuster
+  WalkingControllerLibrary
+  ${CASADI_LIBRARY}
+)
+
+add_executable(validate_crg_gait_pipeline
+  tools/validate_crg_gait_pipeline.cpp
+)
+if(CASADI_NEEDS_OLD_ABI)
+  set_source_files_properties(
+    ${CMAKE_CURRENT_SOURCE_DIR}/tools/validate_crg_gait_pipeline.cpp
+    PROPERTIES COMPILE_DEFINITIONS _GLIBCXX_USE_CXX11_ABI=0
+  )
+endif()
+target_include_directories(validate_crg_gait_pipeline
+  PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+target_link_libraries(validate_crg_gait_pipeline
+  WalkingControllerLibrary
+  ${CASADI_LIBRARY}
+)
+
+add_executable(validate_crg_online_gait_pipeline
+  tools/validate_crg_online_gait_pipeline.cpp
+)
+target_include_directories(validate_crg_online_gait_pipeline
+  PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+target_link_libraries(validate_crg_online_gait_pipeline
+  WalkingControllerLibrary
+  ${CASADI_LIBRARY}
+)
+
+add_test(
+  NAME validate_interaction_guided_footstep_adjuster
+  COMMAND validate_interaction_guided_footstep_adjuster
+)
+add_test(
+  NAME validate_crg_gait_pipeline
+  COMMAND validate_crg_gait_pipeline
+)
+add_test(
+  NAME validate_crg_online_gait_pipeline
+  COMMAND validate_crg_online_gait_pipeline
 )

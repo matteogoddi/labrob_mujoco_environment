@@ -98,6 +98,8 @@ WalkingManager::init(const labrob::RobotState& initial_robot_state,
 
     int64_t max_steps = 50000;
 
+    interaction_gait_log_.clear();
+    interaction_gait_log_.reserve(max_steps);
     sim_com_position_log_.reserve(max_steps);
     sim_com_velocity_log_.reserve(max_steps);
     sim_zmp_position_log_.reserve(max_steps);
@@ -588,6 +590,31 @@ void WalkingManager::setInteractionWrenches(
 void WalkingManager::clearInteractionWrenches() {
     left_interaction_wrench_.setZero();
     right_interaction_wrench_.setZero();
+}
+
+void WalkingManager::setInteractionGuidedGaitParameters(
+    const InteractionGuidedFootstepAdjuster::Parameters& parameters) {
+    interaction_guided_footstep_adjuster_.setParameters(parameters);
+    last_interaction_gait_diagnostic_time_msec_ = -1;
+}
+
+void WalkingManager::setPrescribedPlanarGaitCommand(
+    const Eigen::Vector3d& command) {
+    interaction_guided_footstep_adjuster_.setPrescribedPlanarCommand(command);
+}
+
+void WalkingManager::clearPrescribedPlanarGaitCommand() {
+    interaction_guided_footstep_adjuster_.clearPrescribedPlanarCommand();
+}
+
+void WalkingManager::setHandGaitInteractionInput(
+    const InteractionGuidedFootstepAdjuster::HandInteractionInput& input) {
+    interaction_guided_footstep_adjuster_.setHandInteractionInput(input);
+}
+
+void WalkingManager::clearHandGaitInteractionInput() {
+    interaction_guided_footstep_adjuster_.clearHandInteractionInput();
+    last_interaction_gait_diagnostic_time_msec_ = -1;
 }
 
 RobotState WalkingManager::updateEKF(Eigen::VectorXd actual_output) {
@@ -1375,7 +1402,119 @@ WalkingManager::update(
         }
     }
 
-    
+    if (interaction_guided_footstep_adjuster_.getParameters().enabled) {
+        const labrob::SE3 actual_left_foot(
+            T_lsole_sim.rotation(),
+            T_lsole_sim.translation());
+        const labrob::SE3 actual_right_foot(
+            T_rsole_sim.rotation(),
+            T_rsole_sim.translation());
+        const auto gait_adjustment_result =
+            interaction_guided_footstep_adjuster_.update(
+                t_msec_,
+                actual_left_foot,
+                actual_right_foot,
+                walking_data_);
+
+        labrob::SE3 planned_left_foot = actual_left_foot;
+        labrob::SE3 planned_right_foot = actual_right_foot;
+        if (!walking_data_.footstep_plan.empty()) {
+            const auto& planned_feet =
+                walking_data_.footstep_plan.front().getFeetPlacement();
+            planned_left_foot = planned_feet.getLeftFootConfiguration();
+            planned_right_foot = planned_feet.getRightFootConfiguration();
+        }
+        interaction_gait_log_.push_back(
+            InteractionGaitLogSample{
+                t_msec_,
+                static_cast<int>(walking_data_.getWalkingState()),
+                gait_adjustment_result,
+                actual_left_foot,
+                actual_right_foot,
+                planned_left_foot,
+                planned_right_foot,
+                sim_robot_state.position,
+                p_CoM_sim});
+        constexpr int64_t interaction_diagnostic_period_msec = 250;
+        const bool interaction_diagnostic_period_elapsed =
+            last_interaction_gait_diagnostic_time_msec_ < 0 ||
+            t_msec_ - last_interaction_gait_diagnostic_time_msec_ >=
+                interaction_diagnostic_period_msec;
+        const bool emit_interaction_diagnostic =
+            (gait_adjustment_result.used_hand_interaction &&
+             (gait_adjustment_result.interaction_diagnostic_ready ||
+              interaction_diagnostic_period_elapsed)) ||
+            gait_adjustment_result.plan_updated;
+        if (emit_interaction_diagnostic) {
+            last_interaction_gait_diagnostic_time_msec_ = t_msec_;
+            std::cout
+                << "Gait interaction diagnostic: t_ms=" << t_msec_
+                << ", common_gait_m=["
+                << gait_adjustment_result
+                       .common_displacement_gait_m.transpose()
+                << "], differential_gait_m=["
+                << gait_adjustment_result
+                       .differential_displacement_gait_m.transpose()
+                << "], yaw_error_rad="
+                << gait_adjustment_result.cooperative_yaw_error_rad
+                << ", generated_command=["
+                << gait_adjustment_result
+                       .generated_planar_command.transpose()
+                << "], rejected="
+                << (gait_adjustment_result.command_rejected ? 1 : 0)
+                << ", dwell_ready="
+                << (gait_adjustment_result.interaction_dwell_satisfied ? 1 : 0)
+                << ", engaged="
+                << (gait_adjustment_result.interaction_engaged ? 1 : 0)
+                << ", submitted="
+                << (gait_adjustment_result.plan_submitted ? 1 : 0)
+                << ", replanned="
+                << (gait_adjustment_result.plan_replanned ? 1 : 0)
+                << ", stopping="
+                << (gait_adjustment_result.stop_plan_committed ? 1 : 0)
+                << ", completed_steps="
+                << gait_adjustment_result.completed_translation_steps
+                << ", step_limit="
+                << (gait_adjustment_result
+                            .translation_step_limit_reached
+                        ? 1
+                        : 0)
+                << ", revision="
+                << gait_adjustment_result.plan_revision
+                << "." << std::endl;
+        }
+        if (gait_adjustment_result.plan_submitted) {
+            std::cout
+                << "Interaction-guided gait: submitted straight plan with "
+                << gait_adjustment_result.plan_size
+                << " phases and step length "
+                << gait_adjustment_result.applied_step_length_m
+                << " m." << std::endl;
+        } else if (gait_adjustment_result.plan_replanned) {
+            std::cout
+                << "Interaction-guided gait: replanned future straight tail "
+                << "at DoubleSupport, revision="
+                << gait_adjustment_result.plan_revision
+                << ", step_length="
+                << gait_adjustment_result.applied_step_length_m
+                << " m, desired="
+                << gait_adjustment_result.desired_step_length_m
+                << " m." << std::endl;
+        } else if (gait_adjustment_result.stop_plan_committed) {
+            std::cout
+                << "Interaction-guided gait: committed guarded stop tail, "
+                << "revision="
+                << gait_adjustment_result.plan_revision
+                << "." << std::endl;
+        } else if (
+            gait_adjustment_result.command_rejected &&
+            (!gait_adjustment_result.used_hand_interaction ||
+             emit_interaction_diagnostic)) {
+            std::cerr
+                << "Interaction-guided gait: rejected unsupported or invalid "
+                << "command/input." << std::endl;
+        }
+    }
 
     // Fill current gait configuration:
     labrob::GaitConfiguration current_gait_configuration;
@@ -1843,6 +1982,126 @@ void WalkingManager::saveLogs() {
     for (pinocchio::JointIndex joint_id = 0; joint_id < (pinocchio::JointIndex) njnt; ++joint_id) {
         std::string joint_name = robot_model.names[joint_id + 2];
         joint_names_file << joint_name << "\n";
+    }
+
+    std::ofstream interaction_gait_file(
+        "/tmp/interaction_gait_state.txt");
+    interaction_gait_file << std::setprecision(17)
+        << "time_msec walking_state used rejected dwell_ready engaged "
+        << "plan_updated submitted replanned stopping step_limit "
+        << "completed_steps revision "
+        << "plan_size desired_step_length step_length "
+        << "common_x common_y common_z "
+        << "differential_x differential_y differential_z "
+        << "yaw_error command_vx command_vy command_wz\n";
+    for (const auto& sample : interaction_gait_log_) {
+        const auto& result = sample.result;
+        interaction_gait_file
+            << sample.time_msec << " "
+            << sample.walking_state << " "
+            << (result.used_hand_interaction ? 1 : 0) << " "
+            << (result.command_rejected ? 1 : 0) << " "
+            << (result.interaction_dwell_satisfied ? 1 : 0) << " "
+            << (result.interaction_engaged ? 1 : 0) << " "
+            << (result.plan_updated ? 1 : 0) << " "
+            << (result.plan_submitted ? 1 : 0) << " "
+            << (result.plan_replanned ? 1 : 0) << " "
+            << (result.stop_plan_committed ? 1 : 0) << " "
+            << (result.translation_step_limit_reached ? 1 : 0) << " "
+            << result.completed_translation_steps << " "
+            << result.plan_revision << " "
+            << result.plan_size << " "
+            << result.desired_step_length_m << " "
+            << result.applied_step_length_m << " "
+            << result.common_displacement_gait_m.transpose() << " "
+            << result.differential_displacement_gait_m.transpose() << " "
+            << result.cooperative_yaw_error_rad << " "
+            << result.generated_planar_command.transpose() << "\n";
+    }
+
+    std::ofstream interaction_gait_progress_file(
+        "/tmp/interaction_gait_progress.txt");
+    interaction_gait_progress_file << std::setprecision(17)
+        << "time_msec walking_state "
+        << "actual_foot_mid_forward_m plan_foot_mid_forward_m "
+        << "actual_left_x actual_left_y actual_left_z "
+        << "actual_right_x actual_right_y actual_right_z "
+        << "plan_left_x plan_left_y plan_left_z "
+        << "plan_right_x plan_right_y plan_right_z "
+        << "sim_base_forward_m sim_com_forward_m "
+        << "sim_base_x sim_base_y sim_base_z "
+        << "sim_com_x sim_com_y sim_com_z\n";
+    if (!interaction_gait_log_.empty()) {
+        const auto& initial_sample = interaction_gait_log_.front();
+        const double initial_left_yaw = std::atan2(
+            initial_sample.actual_left_foot.rotation()(1, 0),
+            initial_sample.actual_left_foot.rotation()(0, 0));
+        const double initial_right_yaw = std::atan2(
+            initial_sample.actual_right_foot.rotation()(1, 0),
+            initial_sample.actual_right_foot.rotation()(0, 0));
+        Eigen::Vector2d initial_forward(
+            std::cos(initial_left_yaw) + std::cos(initial_right_yaw),
+            std::sin(initial_left_yaw) + std::sin(initial_right_yaw));
+        if (initial_forward.squaredNorm() < 1.0e-12) {
+            initial_forward =
+                Eigen::Vector2d(
+                    std::cos(initial_left_yaw),
+                    std::sin(initial_left_yaw));
+        } else {
+            initial_forward.normalize();
+        }
+
+        const Eigen::Vector3d initial_actual_foot_midpoint =
+            0.5 * (
+                initial_sample.actual_left_foot.translation() +
+                initial_sample.actual_right_foot.translation());
+        const Eigen::Vector3d initial_plan_foot_midpoint =
+            0.5 * (
+                initial_sample.planned_left_foot.translation() +
+                initial_sample.planned_right_foot.translation());
+        const auto forwardDisplacement =
+            [&initial_forward](
+                const Eigen::Vector3d& position,
+                const Eigen::Vector3d& initial_position) {
+                return initial_forward.dot(
+                    (position - initial_position).head<2>());
+            };
+
+        for (const auto& sample : interaction_gait_log_) {
+            const Eigen::Vector3d actual_foot_midpoint =
+                0.5 * (
+                    sample.actual_left_foot.translation() +
+                    sample.actual_right_foot.translation());
+            const Eigen::Vector3d plan_foot_midpoint =
+                0.5 * (
+                    sample.planned_left_foot.translation() +
+                    sample.planned_right_foot.translation());
+            interaction_gait_progress_file
+                << sample.time_msec << " "
+                << sample.walking_state << " "
+                << forwardDisplacement(
+                       actual_foot_midpoint,
+                       initial_actual_foot_midpoint)
+                << " "
+                << forwardDisplacement(
+                       plan_foot_midpoint,
+                       initial_plan_foot_midpoint)
+                << " "
+                << sample.actual_left_foot.translation().transpose() << " "
+                << sample.actual_right_foot.translation().transpose() << " "
+                << sample.planned_left_foot.translation().transpose() << " "
+                << sample.planned_right_foot.translation().transpose() << " "
+                << forwardDisplacement(
+                       sample.sim_base_position,
+                       initial_sample.sim_base_position)
+                << " "
+                << forwardDisplacement(
+                       sample.sim_com_position,
+                       initial_sample.sim_com_position)
+                << " "
+                << sample.sim_base_position.transpose() << " "
+                << sample.sim_com_position.transpose() << "\n";
+        }
     }
 
     std::ofstream sim_com_position_file("/tmp/sim_com_position.txt");

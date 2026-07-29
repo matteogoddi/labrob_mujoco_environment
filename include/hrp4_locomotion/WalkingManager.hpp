@@ -11,6 +11,7 @@
 
 #include <hrp4_locomotion/DiscreteLIPDynamics.hpp>
 #include <hrp4_locomotion/ISMPC.hpp>
+#include <hrp4_locomotion/InteractionGuidedFootstepAdjuster.hpp>
 #include <hrp4_locomotion/JointCommand.hpp>
 #include <hrp4_locomotion/JointState.hpp>
 #include <hrp4_locomotion/RobotState.hpp>
@@ -65,6 +66,13 @@ class WalkingManager {
       const Eigen::Matrix<double, 6, 1>& left_wrench,
       const Eigen::Matrix<double, 6, 1>& right_wrench);
   void clearInteractionWrenches();
+  void setInteractionGuidedGaitParameters(
+      const InteractionGuidedFootstepAdjuster::Parameters& parameters);
+  void setPrescribedPlanarGaitCommand(const Eigen::Vector3d& command);
+  void clearPrescribedPlanarGaitCommand();
+  void setHandGaitInteractionInput(
+      const InteractionGuidedFootstepAdjuster::HandInteractionInput& input);
+  void clearHandGaitInteractionInput();
 
  protected:
   pinocchio::Model robot_model;
@@ -114,6 +122,9 @@ class WalkingManager {
   labrob::WalkingData walking_data_;
   std::unique_ptr<labrob::ISMPC> ismpc_ptr_;
   std::unique_ptr<labrob::ResidualEstimator> residual_estimator_ptr_;
+  labrob::InteractionGuidedFootstepAdjuster
+      interaction_guided_footstep_adjuster_;
+  int64_t last_interaction_gait_diagnostic_time_msec_ = -1;
 
   Eigen::VectorXd M_armature_;
 
@@ -176,9 +187,22 @@ private:
   Eigen::Matrix<double, 6, 1> right_interaction_wrench_ =
       Eigen::Matrix<double, 6, 1>::Zero();
 
+  struct InteractionGaitLogSample {
+    int64_t time_msec = 0;
+    int walking_state = 0;
+    InteractionGuidedFootstepAdjuster::UpdateResult result;
+    SE3 actual_left_foot;
+    SE3 actual_right_foot;
+    SE3 planned_left_foot;
+    SE3 planned_right_foot;
+    Eigen::Vector3d sim_base_position = Eigen::Vector3d::Zero();
+    Eigen::Vector3d sim_com_position = Eigen::Vector3d::Zero();
+  };
+
   Eigen::MatrixXd Kalman_Gain; 
 
   // Logs
+  std::vector<InteractionGaitLogSample> interaction_gait_log_;
   std::vector<Eigen::Vector3d> sim_com_position_log_;
   std::vector<Eigen::Vector3d> sim_com_velocity_log_;
   std::vector<Eigen::Vector3d> sim_zmp_position_log_;

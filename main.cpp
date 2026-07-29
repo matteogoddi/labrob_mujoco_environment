@@ -135,7 +135,12 @@ std::vector<Eigen::Matrix<double, 6, 1>> compliance_delta_dx_right_log;
 std::vector<Eigen::Matrix<double, 6, 1>> compliance_delta_ddx_left_log;
 std::vector<Eigen::Matrix<double, 6, 1>> compliance_delta_ddx_right_log;
 std::vector<double> compliance_time_log;
+std::vector<double> crg_gait_input_time_log;
+std::vector<int> crg_gait_input_valid_log;
+std::vector<ComplianceVector6d> crg_gait_delta_xc_left_filtered_log;
+std::vector<ComplianceVector6d> crg_gait_delta_xc_right_filtered_log;
 std::vector<double> wrist_force_time_log;
+std::vector<double> wrist_force_measurement_time_log;
 std::vector<Eigen::Vector3d> left_wrist_force_gt_log;
 std::vector<Eigen::Vector3d> right_wrist_force_gt_log;
 std::vector<Eigen::Vector3d> left_wrist_torque_gt_log;
@@ -144,6 +149,10 @@ std::vector<Eigen::Vector3d> left_wrist_force_point_log;
 std::vector<Eigen::Vector3d> right_wrist_force_point_log;
 std::vector<int> left_wrist_force_enabled_log;
 std::vector<int> right_wrist_force_enabled_log;
+std::vector<int> external_force_segment_index_log;
+std::vector<double> external_force_target_left_fx_log;
+std::vector<double> external_force_target_right_fx_log;
+std::vector<double> external_force_envelope_scale_log;
 std::vector<double> all_joint_motor_time_log;
 std::map<std::string, std::vector<std::array<float, 5>>> all_joint_motor_log;
 std::vector<double> compliance_torso_time_log;
@@ -324,6 +333,26 @@ void saveEstimateForceLogs() {
                     << compliance_delta_ddx_right_log[i].transpose() << "\n";
   }
 
+  std::ofstream crg_gait_input_file("/tmp/crg_gait_input.txt");
+  crg_gait_input_file << std::setprecision(17)
+      << "time valid "
+      << "l_dxf0 l_dxf1 l_dxf2 l_dxf3 l_dxf4 l_dxf5 "
+      << "r_dxf0 r_dxf1 r_dxf2 r_dxf3 r_dxf4 r_dxf5\n";
+  const std::size_t n_crg_gait_input = std::min(
+      crg_gait_input_time_log.size(),
+      std::min(
+          crg_gait_input_valid_log.size(),
+          std::min(
+              crg_gait_delta_xc_left_filtered_log.size(),
+              crg_gait_delta_xc_right_filtered_log.size())));
+  for (std::size_t i = 0; i < n_crg_gait_input; ++i) {
+    crg_gait_input_file
+        << crg_gait_input_time_log[i] << " "
+        << crg_gait_input_valid_log[i] << " "
+        << crg_gait_delta_xc_left_filtered_log[i].transpose() << " "
+        << crg_gait_delta_xc_right_filtered_log[i].transpose() << "\n";
+  }
+
   std::ofstream torso_compliance_file("/tmp/compliance_torso_state.txt");
   torso_compliance_file << "time "
                         << "l_w0 l_w1 l_w2 l_w3 l_w4 l_w5 "
@@ -400,7 +429,8 @@ void saveEstimateForceLogs() {
   }
 
   std::ofstream validation_file("/tmp/wrist_force_validation.txt");
-  validation_file << "time "
+  validation_file << std::setprecision(17)
+                  << "command_time measurement_time "
                   << "l_gt_fx l_gt_fy l_gt_fz "
                   << "l_gt_tx l_gt_ty l_gt_tz "
                   << "l_est_fx l_est_fy l_est_fz "
@@ -417,8 +447,10 @@ void saveEstimateForceLogs() {
   const std::size_t n = std::min(
       wrist_force_time_log.size(),
       std::min(
-          left_wrist_force_gt_log.size(),
+          wrist_force_measurement_time_log.size(),
           std::min(
+            left_wrist_force_gt_log.size(),
+            std::min(
               right_wrist_force_gt_log.size(),
               std::min(
                 left_wrist_torque_gt_log.size(),
@@ -433,12 +465,13 @@ void saveEstimateForceLogs() {
                   )
                 )
               )
-            )
+            ))
           )
         );
 
         for (std::size_t i = 0; i < n; ++i) {
         validation_file << wrist_force_time_log[i] << " "
+                << wrist_force_measurement_time_log[i] << " "
                 << left_wrist_force_gt_log[i].x() << " "
                 << left_wrist_force_gt_log[i].y() << " "
                 << left_wrist_force_gt_log[i].z() << " "
@@ -478,11 +511,12 @@ void saveEstimateForceLogs() {
         }
 
             std::ofstream applied_force_file("/tmp/applied_external_wrist_force.txt");
-            applied_force_file << "time "
+            applied_force_file << std::setprecision(17)
+                     << "time segment_index target_l_fx target_r_fx envelope_scale "
                      << "l_enabled l_px l_py l_pz l_fx l_fy l_fz l_tx l_ty l_tz "
                      << "r_enabled r_px r_py r_pz r_fx r_fy r_fz r_tx r_ty r_tz\n";
 
-            const std::size_t n_applied = std::min(
+            std::size_t n_applied = std::min(
               wrist_force_time_log.size(),
               std::min(
                 left_wrist_force_point_log.size(),
@@ -501,9 +535,22 @@ void saveEstimateForceLogs() {
                 )
               )
             );
+            n_applied = std::min(
+                n_applied,
+                std::min(
+                    external_force_segment_index_log.size(),
+                    std::min(
+                        external_force_target_left_fx_log.size(),
+                        std::min(
+                            external_force_target_right_fx_log.size(),
+                            external_force_envelope_scale_log.size()))));
 
             for (std::size_t i = 0; i < n_applied; ++i) {
             applied_force_file << wrist_force_time_log[i] << " "
+                       << external_force_segment_index_log[i] << " "
+                       << external_force_target_left_fx_log[i] << " "
+                       << external_force_target_right_fx_log[i] << " "
+                       << external_force_envelope_scale_log[i] << " "
                        << left_wrist_force_enabled_log[i] << " "
                        << left_wrist_force_point_log[i].x() << " "
                        << left_wrist_force_point_log[i].y() << " "
@@ -1339,9 +1386,16 @@ robot_state_from_mujoco(mjModel* m, mjData* d) {
 
 int main(const int argc, const char* argv[]) {
 
+  struct ExternalFxSegment {
+    double duration_sec = 0.0;
+    double left_fx_newton = 0.0;
+    double right_fx_newton = 0.0;
+  };
+
   std::string netInterface;
   std::string sdkInterface;
   bool enable_external_left_force_test = false;
+  bool external_left_fx_set = false;
   double external_left_fx_newton = 0.0;
   double external_left_fy_newton = 0.0;
   double external_left_fz_newton = 0.0;
@@ -1350,6 +1404,7 @@ int main(const int argc, const char* argv[]) {
   double external_left_ty_newton_meter = 0.0;
   double external_left_tz_newton_meter = 0.0;
   bool enable_external_right_force_test = false;
+  bool external_right_fx_set = false;
   double external_right_fx_newton = 0.0;
   double external_right_fy_newton = 0.0;
   double external_right_fz_newton = 0.0;
@@ -1359,7 +1414,9 @@ int main(const int argc, const char* argv[]) {
   double external_right_tz_newton_meter = 0.0;
   double external_force_start_sec = 5.0;
   double external_force_duration_sec = 2.0;
+  bool external_force_duration_user_set = false;
   double external_force_ramp_sec = 0.2;
+  std::vector<ExternalFxSegment> external_fx_segments;
   bool enable_waist_yaw_sine_test = false;
   double waist_yaw_test_amp_nm = 0.0;
   double waist_yaw_test_freq_hz = 1.0;
@@ -1395,6 +1452,31 @@ int main(const int argc, const char* argv[]) {
   double mujoco_torque_limit_scale = 1.0;
   bool auto_initial_base_height = false;
   double initial_foot_clearance = 0.001;
+  bool enable_prescribed_gait_velocity_test = false;
+  bool enable_crg_guided_gait_test = false;
+  double prescribed_gait_vx_mps = 0.0;
+  bool gait_both_hands_dx_set = false;
+  bool gait_left_hand_dx_set = false;
+  bool gait_right_hand_dx_set = false;
+  double gait_both_hands_dx_m = 0.0;
+  double gait_left_hand_dx_m = 0.0;
+  double gait_right_hand_dx_m = 0.0;
+
+  const auto parse_finite_double_argument =
+      [](const char* option, const char* text, double& value) {
+        char* end = nullptr;
+        errno = 0;
+        const double parsed = std::strtod(text, &end);
+        if (end == text || end == nullptr || *end != '\0' ||
+            errno == ERANGE || !std::isfinite(parsed)) {
+          std::cerr
+              << option << " requires a finite numeric value; received '"
+              << text << "'." << std::endl;
+          return false;
+        }
+        value = parsed;
+        return true;
+      };
 
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
@@ -1406,48 +1488,143 @@ int main(const int argc, const char* argv[]) {
         netInterface = argv[++i];
     } else if (a == "--sdk-interface" && i + 1 < argc) {
       sdkInterface = argv[++i];
+    } else if (a == "--external-fx-segment") {
+      if (i + 3 >= argc) {
+        std::cerr
+            << "--external-fx-segment requires exactly three values: "
+            << "<duration_sec> <left_fx_N> <right_fx_N>."
+            << std::endl;
+        return -1;
+      }
+      if (external_fx_segments.size() >= 64) {
+        std::cerr
+            << "--external-fx-segment supports at most 64 segments."
+            << std::endl;
+        return -1;
+      }
+      ExternalFxSegment segment;
+      if (!parse_finite_double_argument(
+              "--external-fx-segment duration",
+              argv[++i],
+              segment.duration_sec) ||
+          !parse_finite_double_argument(
+              "--external-fx-segment left_fx",
+              argv[++i],
+              segment.left_fx_newton) ||
+          !parse_finite_double_argument(
+              "--external-fx-segment right_fx",
+              argv[++i],
+              segment.right_fx_newton)) {
+        return -1;
+      }
+      external_fx_segments.push_back(segment);
+      enable_external_left_force_test = true;
+      enable_external_right_force_test = true;
     } else if (a == "--external-left-fz" && i + 1 < argc) {
       enable_external_left_force_test = true;
-      external_left_fz_newton = std::atof(argv[++i]);
+      if (!parse_finite_double_argument(
+              "--external-left-fz", argv[++i],
+              external_left_fz_newton)) {
+        return -1;
+      }
     } else if (a == "--external-left-fx" && i + 1 < argc) {
       enable_external_left_force_test = true;
-      external_left_fx_newton = std::atof(argv[++i]);
+      external_left_fx_set = true;
+      if (!parse_finite_double_argument(
+              "--external-left-fx", argv[++i],
+              external_left_fx_newton)) {
+        return -1;
+      }
     } else if (a == "--external-left-fy" && i + 1 < argc) {
       enable_external_left_force_test = true;
-      external_left_fy_newton = std::atof(argv[++i]);
+      if (!parse_finite_double_argument(
+              "--external-left-fy", argv[++i],
+              external_left_fy_newton)) {
+        return -1;
+      }
     } else if (a == "--external-left-tx" && i + 1 < argc) {
       enable_external_left_torque_test = true;
-      external_left_tx_newton_meter = std::atof(argv[++i]);
+      if (!parse_finite_double_argument(
+              "--external-left-tx", argv[++i],
+              external_left_tx_newton_meter)) {
+        return -1;
+      }
     } else if (a == "--external-left-ty" && i + 1 < argc) {
       enable_external_left_torque_test = true;
-      external_left_ty_newton_meter = std::atof(argv[++i]);
+      if (!parse_finite_double_argument(
+              "--external-left-ty", argv[++i],
+              external_left_ty_newton_meter)) {
+        return -1;
+      }
     } else if (a == "--external-left-tz" && i + 1 < argc) {
       enable_external_left_torque_test = true;
-      external_left_tz_newton_meter = std::atof(argv[++i]);
+      if (!parse_finite_double_argument(
+              "--external-left-tz", argv[++i],
+              external_left_tz_newton_meter)) {
+        return -1;
+      }
     } else if (a == "--external-right-fz" && i + 1 < argc) {
       enable_external_right_force_test = true;
-      external_right_fz_newton = std::atof(argv[++i]);
+      if (!parse_finite_double_argument(
+              "--external-right-fz", argv[++i],
+              external_right_fz_newton)) {
+        return -1;
+      }
     } else if (a == "--external-right-fx" && i + 1 < argc) {
       enable_external_right_force_test = true;
-      external_right_fx_newton = std::atof(argv[++i]);
+      external_right_fx_set = true;
+      if (!parse_finite_double_argument(
+              "--external-right-fx", argv[++i],
+              external_right_fx_newton)) {
+        return -1;
+      }
     } else if (a == "--external-right-fy" && i + 1 < argc) {
       enable_external_right_force_test = true;
-      external_right_fy_newton = std::atof(argv[++i]);
+      if (!parse_finite_double_argument(
+              "--external-right-fy", argv[++i],
+              external_right_fy_newton)) {
+        return -1;
+      }
     } else if (a == "--external-right-tx" && i + 1 < argc) {
       enable_external_right_torque_test = true;
-      external_right_tx_newton_meter = std::atof(argv[++i]);
+      if (!parse_finite_double_argument(
+              "--external-right-tx", argv[++i],
+              external_right_tx_newton_meter)) {
+        return -1;
+      }
     } else if (a == "--external-right-ty" && i + 1 < argc) {
       enable_external_right_torque_test = true;
-      external_right_ty_newton_meter = std::atof(argv[++i]);
+      if (!parse_finite_double_argument(
+              "--external-right-ty", argv[++i],
+              external_right_ty_newton_meter)) {
+        return -1;
+      }
     } else if (a == "--external-right-tz" && i + 1 < argc) {
       enable_external_right_torque_test = true;
-      external_right_tz_newton_meter = std::atof(argv[++i]);
+      if (!parse_finite_double_argument(
+              "--external-right-tz", argv[++i],
+              external_right_tz_newton_meter)) {
+        return -1;
+      }
     } else if (a == "--external-force-start" && i + 1 < argc) {
-      external_force_start_sec = std::atof(argv[++i]);
+      if (!parse_finite_double_argument(
+              "--external-force-start", argv[++i],
+              external_force_start_sec)) {
+        return -1;
+      }
     } else if (a == "--external-force-duration" && i + 1 < argc) {
-      external_force_duration_sec = std::atof(argv[++i]);
+      external_force_duration_user_set = true;
+      if (!parse_finite_double_argument(
+              "--external-force-duration", argv[++i],
+              external_force_duration_sec)) {
+        return -1;
+      }
     } else if (a == "--external-force-ramp" && i + 1 < argc) {
-      external_force_ramp_sec = std::atof(argv[++i]);
+      if (!parse_finite_double_argument(
+              "--external-force-ramp", argv[++i],
+              external_force_ramp_sec)) {
+        return -1;
+      }
     } else if (a == "--torso-spring-kp" && i + 1 < argc) {
       torso_spring_kp = std::atof(argv[++i]);
       torso_spring_roll_kp = torso_spring_kp;
@@ -1582,6 +1759,106 @@ int main(const int argc, const char* argv[]) {
         return -1;
       }
       crg_admittance_translation_limit_m = parsed_limit;
+    } else if (a == "--gait-test-vx" && i + 1 < argc) {
+      const char* velocity_text = argv[++i];
+      char* velocity_end = nullptr;
+      errno = 0;
+      const double parsed_velocity =
+          std::strtod(velocity_text, &velocity_end);
+      if (velocity_text == velocity_end || velocity_end == nullptr ||
+          *velocity_end != '\0' || errno == ERANGE ||
+          !std::isfinite(parsed_velocity)) {
+        std::cerr << "Invalid finite numeric value for --gait-test-vx: "
+                  << velocity_text << std::endl;
+        return -1;
+      }
+      if (enable_prescribed_gait_velocity_test) {
+        std::cerr << "--gait-test-vx may only be specified once."
+                  << std::endl;
+        return -1;
+      }
+      enable_prescribed_gait_velocity_test = true;
+      prescribed_gait_vx_mps = parsed_velocity;
+    } else if (a == "--gait-from-crg") {
+      enable_crg_guided_gait_test = true;
+    } else if (
+        a == "--gait-test-both-hands-dx" &&
+        i + 1 < argc) {
+      const char* displacement_text = argv[++i];
+      char* displacement_end = nullptr;
+      errno = 0;
+      const double parsed_displacement =
+          std::strtod(displacement_text, &displacement_end);
+      if (displacement_text == displacement_end ||
+          displacement_end == nullptr ||
+          *displacement_end != '\0' || errno == ERANGE ||
+          !std::isfinite(parsed_displacement)) {
+        std::cerr
+            << "Invalid finite numeric value for "
+            << "--gait-test-both-hands-dx: "
+            << displacement_text << std::endl;
+        return -1;
+      }
+      if (gait_both_hands_dx_set) {
+        std::cerr
+            << "--gait-test-both-hands-dx may only be specified once."
+            << std::endl;
+        return -1;
+      }
+      gait_both_hands_dx_set = true;
+      gait_both_hands_dx_m = parsed_displacement;
+    } else if (
+        a == "--gait-test-left-hand-dx" &&
+        i + 1 < argc) {
+      const char* displacement_text = argv[++i];
+      char* displacement_end = nullptr;
+      errno = 0;
+      const double parsed_displacement =
+          std::strtod(displacement_text, &displacement_end);
+      if (displacement_text == displacement_end ||
+          displacement_end == nullptr ||
+          *displacement_end != '\0' || errno == ERANGE ||
+          !std::isfinite(parsed_displacement)) {
+        std::cerr
+            << "Invalid finite numeric value for "
+            << "--gait-test-left-hand-dx: "
+            << displacement_text << std::endl;
+        return -1;
+      }
+      if (gait_left_hand_dx_set) {
+        std::cerr
+            << "--gait-test-left-hand-dx may only be specified once."
+            << std::endl;
+        return -1;
+      }
+      gait_left_hand_dx_set = true;
+      gait_left_hand_dx_m = parsed_displacement;
+    } else if (
+        a == "--gait-test-right-hand-dx" &&
+        i + 1 < argc) {
+      const char* displacement_text = argv[++i];
+      char* displacement_end = nullptr;
+      errno = 0;
+      const double parsed_displacement =
+          std::strtod(displacement_text, &displacement_end);
+      if (displacement_text == displacement_end ||
+          displacement_end == nullptr ||
+          *displacement_end != '\0' || errno == ERANGE ||
+          !std::isfinite(parsed_displacement)) {
+        std::cerr
+            << "Invalid finite numeric value for "
+            << "--gait-test-right-hand-dx: "
+            << displacement_text << std::endl;
+        return -1;
+      }
+      if (gait_right_hand_dx_set) {
+        std::cerr
+            << "--gait-test-right-hand-dx may only be specified once."
+            << std::endl;
+        return -1;
+      }
+      gait_right_hand_dx_set = true;
+      gait_right_hand_dx_m = parsed_displacement;
     } else if (a == "--joint-pd-hold-test") {
       enable_joint_pd_hold_test = true;
       disable_feedback_loops = true;
@@ -1613,6 +1890,9 @@ int main(const int argc, const char* argv[]) {
             << "  --external-force-start <sec>\n"
             << "  --external-force-duration <sec>\n"
             << "  --external-force-ramp <sec>\n"
+            << "  --external-fx-segment <duration_sec> <left_fx_N> <right_fx_N>\n"
+            << "    Repeat for a piecewise-constant fx profile. Internal boundaries are steps;\n"
+            << "    the outer ramp applies only to the first load and final unload.\n"
             << "Torso/waist tracking options:\n"
             << "  --torso-spring-kp <value> (sets roll/pitch/yaw kp)\n"
             << "  --torso-spring-kd <value> (sets roll/pitch/yaw kd)\n"
@@ -1656,6 +1936,27 @@ int main(const int argc, const char* argv[]) {
             << "    Independently clips each arm's pre-allocation delta_xc x/y/z component;\n"
             << "    this is a per-axis box limit, not a 3D translation-norm limit.\n"
             << "    The legacy log-only numeric diagnostic disables this limit.\n"
+            << "Experimental gait phases 1-3 (MuJoCo only):\n"
+            << "  --gait-test-vx <m/s>\n"
+            << "    Enables one finite forward plan; phase-1 range is (0.0001, 0.01] m/s.\n"
+            << "    It executes one translation step, one closing step, and then stops.\n"
+            << "    The current Standing phase is preserved, so the plan starts after its safety delay.\n"
+            << "  --gait-from-crg\n"
+            << "    Streams both filtered pre-allocation CRG hand displacements into the gait module.\n"
+            << "    In MuJoCo this uses the known applied wrist wrench as the CRG input.\n"
+            << "    Requires --torso-compliance-wbc-test with its existing known-wrench feedforward,\n"
+            << "    plus either explicit --external-left/right-fx or repeated\n"
+            << "    --external-fx-segment entries, with every hand value in [0, 8] N.\n"
+            << "    Phase 3 rejects lateral/vertical force and direct wrist torque inputs.\n"
+            << "    --auto-save-logs writes the streamed values to /tmp/crg_gait_input.txt.\n"
+            << "  --gait-test-both-hands-dx <m>\n"
+            << "    Applies the same prescribed world/LWA x displacement to both hands.\n"
+            << "  --gait-test-left-hand-dx <m> --gait-test-right-hand-dx <m>\n"
+            << "    Applies independent prescribed hand displacements; both options are required together.\n"
+            << "    Hand displacement components are limited to [-0.03, 0.03] m.\n"
+            << "    Mapping: 0.003 m deadband, Kp=0.5 1/s, vx saturation=0.01 m/s.\n"
+            << "    A valid forward hand command must remain active for 0.25 s before submission.\n"
+            << "    Differential motion and yaw intent are diagnostic only in phase 2.\n"
             << "Other:\n"
             << "  --joint-pd-hold-test\n"
             << "    Bypasses WBC and holds the initial joint pose with bounded joint PD torques.\n"
@@ -1681,6 +1982,478 @@ int main(const int argc, const char* argv[]) {
        enable_external_left_torque_test || enable_external_right_torque_test) &&
       (!useSim || useRobot)) {
     std::cerr << "External-force test is MuJoCo-only; use --sim without --robot." << std::endl;
+    return -1;
+  }
+
+  const bool gait_separate_hand_dx_requested =
+      gait_left_hand_dx_set || gait_right_hand_dx_set;
+  if (gait_both_hands_dx_set &&
+      gait_separate_hand_dx_requested) {
+    std::cerr
+        << "--gait-test-both-hands-dx cannot be combined with "
+        << "the separate left/right hand displacement options."
+        << std::endl;
+    return -1;
+  }
+  if (gait_separate_hand_dx_requested &&
+      !(gait_left_hand_dx_set && gait_right_hand_dx_set)) {
+    std::cerr
+        << "--gait-test-left-hand-dx and "
+        << "--gait-test-right-hand-dx must be specified together."
+        << std::endl;
+    return -1;
+  }
+  if (gait_both_hands_dx_set) {
+    gait_left_hand_dx_m = gait_both_hands_dx_m;
+    gait_right_hand_dx_m = gait_both_hands_dx_m;
+  }
+
+  const bool enable_hand_displacement_gait_test =
+      gait_both_hands_dx_set ||
+      (gait_left_hand_dx_set && gait_right_hand_dx_set);
+  const int gait_input_source_count =
+      (enable_prescribed_gait_velocity_test ? 1 : 0) +
+      (enable_hand_displacement_gait_test ? 1 : 0) +
+      (enable_crg_guided_gait_test ? 1 : 0);
+  const bool enable_any_gait_test =
+      enable_prescribed_gait_velocity_test ||
+      enable_hand_displacement_gait_test ||
+      enable_crg_guided_gait_test;
+  constexpr double crg_gait_max_forward_force_n = 8.0;
+  constexpr double crg_gait_zero_wrench_tolerance = 1.0e-12;
+  constexpr double crg_gait_activation_dwell_sec = 0.25;
+  constexpr double gait_profile_tick_sec = 0.002;
+  const bool use_segmented_fx_profile =
+      !external_fx_segments.empty();
+  const bool legacy_fx_requested =
+      external_left_fx_set || external_right_fx_set;
+  if (use_segmented_fx_profile &&
+      (legacy_fx_requested || external_force_duration_user_set)) {
+    std::cerr
+        << "--external-fx-segment is mutually exclusive with "
+        << "--external-left/right-fx and --external-force-duration."
+        << std::endl;
+    return -1;
+  }
+
+  double external_fx_profile_last_change_offset_sec = 0.0;
+  double external_fx_profile_max_force_n = std::max(
+      external_left_fx_newton,
+      external_right_fx_newton);
+  bool external_fx_profile_has_positive_force =
+      external_fx_profile_max_force_n >
+      crg_gait_zero_wrench_tolerance;
+  bool external_fx_profile_has_dwell_sized_segment = false;
+  if (use_segmented_fx_profile) {
+    double cumulative_duration_sec = 0.0;
+    for (std::size_t index = 0;
+         index < external_fx_segments.size();
+         ++index) {
+      const auto& segment = external_fx_segments[index];
+      if (segment.duration_sec <= 0.0 ||
+          segment.left_fx_newton < 0.0 ||
+          segment.right_fx_newton < 0.0 ||
+          segment.left_fx_newton >
+              crg_gait_max_forward_force_n ||
+          segment.right_fx_newton >
+              crg_gait_max_forward_force_n) {
+        std::cerr
+            << "Every --external-fx-segment requires duration > 0 and "
+            << "left/right fx in [0, "
+            << crg_gait_max_forward_force_n << "] N."
+            << std::endl;
+        return -1;
+      }
+      if (index + 1 == external_fx_segments.size()) {
+        external_fx_profile_last_change_offset_sec =
+            cumulative_duration_sec;
+      }
+      cumulative_duration_sec += segment.duration_sec;
+      if (!std::isfinite(cumulative_duration_sec)) {
+        std::cerr
+            << "The cumulative --external-fx-segment duration overflowed."
+            << std::endl;
+        return -1;
+      }
+      external_fx_profile_max_force_n = std::max(
+          external_fx_profile_max_force_n,
+          std::max(
+              segment.left_fx_newton,
+              segment.right_fx_newton));
+      external_fx_profile_has_positive_force =
+          external_fx_profile_has_positive_force ||
+          segment.left_fx_newton >
+              crg_gait_zero_wrench_tolerance ||
+          segment.right_fx_newton >
+              crg_gait_zero_wrench_tolerance;
+      external_fx_profile_has_dwell_sized_segment =
+          external_fx_profile_has_dwell_sized_segment ||
+          (segment.duration_sec >= crg_gait_activation_dwell_sec &&
+           (segment.left_fx_newton >
+                crg_gait_zero_wrench_tolerance ||
+            segment.right_fx_newton >
+                crg_gait_zero_wrench_tolerance));
+    }
+    external_force_duration_sec = cumulative_duration_sec;
+  } else {
+    external_fx_profile_has_dwell_sized_segment =
+        external_force_duration_sec >=
+        crg_gait_activation_dwell_sec;
+  }
+
+  if (gait_input_source_count > 1) {
+    std::cerr
+        << "--gait-test-vx, prescribed hand displacement inputs, and "
+        << "--gait-from-crg are mutually exclusive gait sources."
+        << std::endl;
+    return -1;
+  }
+
+  if (enable_any_gait_test && useRobot) {
+    std::cerr
+        << "The experimental gait tests are MuJoCo-only; "
+        << "do not run it on the real robot." << std::endl;
+    return -1;
+  }
+  if (enable_prescribed_gait_velocity_test &&
+      (prescribed_gait_vx_mps <= 1.0e-4 ||
+       prescribed_gait_vx_mps > 0.01)) {
+    std::cerr
+        << "--gait-test-vx must satisfy 0.0001 < vx <= 0.01 m/s "
+        << "during phase 1."
+        << std::endl;
+    return -1;
+  }
+  if (enable_hand_displacement_gait_test &&
+      (std::abs(gait_left_hand_dx_m) > 0.03 ||
+       std::abs(gait_right_hand_dx_m) > 0.03)) {
+    std::cerr
+        << "Prescribed hand displacements must be within "
+        << "[-0.03, 0.03] m." << std::endl;
+    return -1;
+  }
+  if (enable_crg_guided_gait_test &&
+      !((external_left_fx_set && external_right_fx_set) ||
+        use_segmented_fx_profile)) {
+    std::cerr
+        << "--gait-from-crg currently requires explicit "
+        << "--external-left/right-fx inputs or at least one "
+        << "--external-fx-segment." << std::endl;
+    return -1;
+  }
+  if (enable_crg_guided_gait_test &&
+      (!external_fx_profile_has_positive_force ||
+       (!use_segmented_fx_profile &&
+        (external_left_fx_newton < 0.0 ||
+         external_right_fx_newton < 0.0 ||
+         external_left_fx_newton >
+             crg_gait_max_forward_force_n ||
+         external_right_fx_newton >
+             crg_gait_max_forward_force_n)))) {
+    std::cerr
+        << "--gait-from-crg phase 3 requires at least one positive forward "
+        << "wrist force, with each explicit fx in [0, "
+        << crg_gait_max_forward_force_n << "] N." << std::endl;
+    return -1;
+  }
+  if (enable_crg_guided_gait_test &&
+      (std::abs(external_left_fy_newton) >
+           crg_gait_zero_wrench_tolerance ||
+       std::abs(external_left_fz_newton) >
+           crg_gait_zero_wrench_tolerance ||
+       std::abs(external_right_fy_newton) >
+           crg_gait_zero_wrench_tolerance ||
+       std::abs(external_right_fz_newton) >
+           crg_gait_zero_wrench_tolerance ||
+       std::abs(external_left_tx_newton_meter) >
+           crg_gait_zero_wrench_tolerance ||
+       std::abs(external_left_ty_newton_meter) >
+           crg_gait_zero_wrench_tolerance ||
+       std::abs(external_left_tz_newton_meter) >
+           crg_gait_zero_wrench_tolerance ||
+       std::abs(external_right_tx_newton_meter) >
+           crg_gait_zero_wrench_tolerance ||
+       std::abs(external_right_ty_newton_meter) >
+           crg_gait_zero_wrench_tolerance ||
+       std::abs(external_right_tz_newton_meter) >
+           crg_gait_zero_wrench_tolerance)) {
+    std::cerr
+        << "--gait-from-crg phase 3 is forward-force-only; lateral/vertical "
+        << "forces and direct wrist torques must be zero." << std::endl;
+    return -1;
+  }
+  if (enable_crg_guided_gait_test &&
+      enable_torso_compliance_zero_input_test) {
+    std::cerr
+        << "--gait-from-crg cannot be combined with the CRG zero-input test."
+        << std::endl;
+    return -1;
+  }
+  if (enable_crg_guided_gait_test &&
+      !enable_torso_compliance_wbc_test) {
+    std::cerr
+        << "--gait-from-crg requires --torso-compliance-wbc-test in phase 3. "
+        << "The uncompensated constant-force baseline is not stable through "
+        << "the complete single-support sequence." << std::endl;
+    return -1;
+  }
+  if (enable_crg_guided_gait_test &&
+      !wbc_use_interaction_wrench) {
+    std::cerr
+        << "--gait-from-crg requires the existing WBC known-wrench "
+        << "feedforward; do not combine it with "
+        << "--no-wbc-interaction-wrench." << std::endl;
+    return -1;
+  }
+  if (enable_crg_guided_gait_test &&
+      enable_torso_compliance_numeric_test &&
+      !enable_torso_compliance_wbc_test) {
+    std::cerr
+        << "--gait-from-crg cannot use the log-only quasi-static torso "
+        << "compliance mode; use the live admittance path instead."
+        << std::endl;
+    return -1;
+  }
+  if (enable_any_gait_test && enable_joint_pd_hold_test) {
+    std::cerr
+        << "Gait tests cannot be combined with --joint-pd-hold-test, "
+        << "which bypasses the walking controller." << std::endl;
+    return -1;
+  }
+
+  const double external_wrench_values[] = {
+      external_left_fx_newton,
+      external_left_fy_newton,
+      external_left_fz_newton,
+      external_left_tx_newton_meter,
+      external_left_ty_newton_meter,
+      external_left_tz_newton_meter,
+      external_right_fx_newton,
+      external_right_fy_newton,
+      external_right_fz_newton,
+      external_right_tx_newton_meter,
+      external_right_ty_newton_meter,
+      external_right_tz_newton_meter,
+  };
+  for (const double value : external_wrench_values) {
+    if (!std::isfinite(value)) {
+      std::cerr << "All external wrench components must be finite."
+                << std::endl;
+      return -1;
+    }
+  }
+  if (!std::isfinite(external_force_start_sec) ||
+      !std::isfinite(external_force_duration_sec) ||
+      !std::isfinite(external_force_ramp_sec) ||
+      external_force_start_sec < 0.0 ||
+      external_force_duration_sec <= 0.0 ||
+      external_force_ramp_sec < 0.0) {
+    std::cerr
+        << "External force timing requires finite start >= 0, duration > 0, "
+        << "and ramp >= 0." << std::endl;
+    return -1;
+  }
+  if (enable_crg_guided_gait_test) {
+    const auto is_tick_aligned = [](double value_sec) {
+      constexpr double tick_sec = 0.002;
+      return std::abs(
+          value_sec / tick_sec -
+          std::round(value_sec / tick_sec)) <= 1.0e-9;
+    };
+    bool profile_is_tick_aligned =
+        is_tick_aligned(external_force_start_sec) &&
+        is_tick_aligned(external_force_duration_sec) &&
+        is_tick_aligned(external_force_ramp_sec) &&
+        (stop_time_sec <= 0.0 ||
+         is_tick_aligned(stop_time_sec));
+    for (const auto& segment : external_fx_segments) {
+      profile_is_tick_aligned =
+          profile_is_tick_aligned &&
+          is_tick_aligned(segment.duration_sec);
+    }
+    if (!profile_is_tick_aligned) {
+      std::cerr
+          << "--gait-from-crg force timing must align with the "
+          << gait_profile_tick_sec << " s MuJoCo/control tick."
+          << std::endl;
+      return -1;
+    }
+
+    const auto tick_count_fits_int64 = [](double value_sec) {
+      constexpr long double tick_sec = 0.002L;
+      const long double ticks =
+          static_cast<long double>(value_sec) / tick_sec;
+      return ticks >= 0.0L &&
+             ticks <= static_cast<long double>(
+                          std::numeric_limits<int64_t>::max());
+    };
+    bool timing_fits_int64 =
+        tick_count_fits_int64(external_force_start_sec) &&
+        tick_count_fits_int64(external_force_duration_sec) &&
+        tick_count_fits_int64(external_force_ramp_sec) &&
+        (stop_time_sec <= 0.0 ||
+         tick_count_fits_int64(stop_time_sec));
+    for (const auto& segment : external_fx_segments) {
+      timing_fits_int64 =
+          timing_fits_int64 &&
+          tick_count_fits_int64(segment.duration_sec);
+    }
+    const long double start_ticks =
+        static_cast<long double>(external_force_start_sec) /
+        static_cast<long double>(gait_profile_tick_sec);
+    const long double duration_ticks =
+        static_cast<long double>(external_force_duration_sec) /
+        static_cast<long double>(gait_profile_tick_sec);
+    timing_fits_int64 =
+        timing_fits_int64 &&
+        start_ticks + duration_ticks <=
+            static_cast<long double>(
+                std::numeric_limits<int64_t>::max());
+    if (!timing_fits_int64) {
+      std::cerr
+          << "--gait-from-crg timing exceeds the supported int64 tick range."
+          << std::endl;
+      return -1;
+    }
+
+    const auto snap_to_gait_tick = [](double value_sec) {
+      constexpr double tick_sec = 0.002;
+      return tick_sec * static_cast<double>(
+          std::llround(value_sec / tick_sec));
+    };
+    const bool bounded_stop_requested = stop_time_sec > 0.0;
+    external_force_start_sec =
+        snap_to_gait_tick(external_force_start_sec);
+    external_force_duration_sec =
+        snap_to_gait_tick(external_force_duration_sec);
+    external_force_ramp_sec =
+        snap_to_gait_tick(external_force_ramp_sec);
+    if (stop_time_sec > 0.0) {
+      stop_time_sec = snap_to_gait_tick(stop_time_sec);
+    }
+    for (auto& segment : external_fx_segments) {
+      segment.duration_sec =
+          snap_to_gait_tick(segment.duration_sec);
+    }
+    const bool has_zero_canonical_segment =
+        std::any_of(
+            external_fx_segments.begin(),
+            external_fx_segments.end(),
+            [](const ExternalFxSegment& segment) {
+              return segment.duration_sec <= 0.0;
+            });
+    if (external_force_duration_sec <= 0.0 ||
+        has_zero_canonical_segment ||
+        (bounded_stop_requested && stop_time_sec <= 0.0)) {
+      std::cerr
+          << "--gait-from-crg positive durations must contain at least "
+          << "one complete 0.002 s control tick." << std::endl;
+      return -1;
+    }
+
+    // Recompute derived profile values from the canonical tick-aligned
+    // durations. Runtime selection and metadata therefore share one timeline.
+    if (use_segmented_fx_profile) {
+      double cumulative_duration_sec = 0.0;
+      external_fx_profile_last_change_offset_sec = 0.0;
+      external_fx_profile_has_dwell_sized_segment = false;
+      for (std::size_t index = 0;
+           index < external_fx_segments.size();
+           ++index) {
+        if (index + 1 == external_fx_segments.size()) {
+          external_fx_profile_last_change_offset_sec =
+              cumulative_duration_sec;
+        }
+        cumulative_duration_sec +=
+            external_fx_segments[index].duration_sec;
+        external_fx_profile_has_dwell_sized_segment =
+            external_fx_profile_has_dwell_sized_segment ||
+            (external_fx_segments[index].duration_sec >=
+                 crg_gait_activation_dwell_sec &&
+             (external_fx_segments[index].left_fx_newton >
+                  crg_gait_zero_wrench_tolerance ||
+              external_fx_segments[index].right_fx_newton >
+                  crg_gait_zero_wrench_tolerance));
+      }
+      external_force_duration_sec = cumulative_duration_sec;
+    } else {
+      external_fx_profile_has_dwell_sized_segment =
+          external_force_duration_sec >=
+          crg_gait_activation_dwell_sec;
+    }
+  }
+  const int64_t external_force_start_tick = std::llround(
+      external_force_start_sec / gait_profile_tick_sec);
+  const int64_t external_force_duration_tick = std::llround(
+      external_force_duration_sec / gait_profile_tick_sec);
+  const int64_t external_force_end_tick =
+      external_force_start_tick + external_force_duration_tick;
+  const int64_t stop_time_tick =
+      stop_time_sec > 0.0
+          ? std::llround(stop_time_sec / gait_profile_tick_sec)
+          : -1;
+  std::vector<int64_t> external_fx_segment_end_offset_ticks;
+  int64_t cumulative_segment_ticks = 0;
+  for (const auto& segment : external_fx_segments) {
+    cumulative_segment_ticks += std::llround(
+        segment.duration_sec / gait_profile_tick_sec);
+    external_fx_segment_end_offset_ticks.push_back(
+        cumulative_segment_ticks);
+  }
+  if (enable_crg_guided_gait_test &&
+      2.0 * external_force_ramp_sec >= external_force_duration_sec) {
+    std::cout
+        << "[WARN] The selected external-force profile has no constant "
+        << "plateau; it is a triangular/impulsive CRG gait input."
+        << std::endl;
+  }
+  if (enable_crg_guided_gait_test &&
+      !external_fx_profile_has_dwell_sized_segment) {
+    std::cout
+        << "[WARN] No force segment is at least 250 ms. This is a "
+        << "rejection-only impulse profile; no plan submission is expected."
+        << std::endl;
+  }
+  if (use_segmented_fx_profile) {
+    for (std::size_t index = 1;
+         index < external_fx_segments.size();
+         ++index) {
+      const auto& previous = external_fx_segments[index - 1];
+      const auto& current = external_fx_segments[index];
+      if (std::abs(
+              current.left_fx_newton -
+              previous.left_fx_newton) > 1.0 ||
+          std::abs(
+              current.right_fx_newton -
+              previous.right_fx_newton) > 1.0) {
+        std::cout
+            << "[WARN] External fx segment boundary " << index
+            << " changes at least one hand by more than 1 N."
+            << std::endl;
+      }
+    }
+  }
+  // Includes CRG rise/dwell, the preserved Standing phase, the complete
+  // finite gait tail, and post-gait observation margin.
+  constexpr double crg_gait_min_observation_after_force_start_sec = 7.5;
+  constexpr double crg_gait_stop_recovery_after_profile_end_sec = 4.5;
+  const double required_gait_stop_time_sec = std::max(
+      {external_force_start_sec +
+           crg_gait_min_observation_after_force_start_sec,
+       external_force_start_sec +
+           external_fx_profile_last_change_offset_sec +
+           crg_gait_min_observation_after_force_start_sec,
+       external_force_start_sec +
+           external_force_duration_sec +
+           crg_gait_stop_recovery_after_profile_end_sec});
+  if (enable_crg_guided_gait_test &&
+      stop_time_sec > 0.0 &&
+      stop_time_sec < required_gait_stop_time_sec) {
+    std::cerr
+        << "--gait-from-crg bounded runs require --stop-time >= "
+        << required_gait_stop_time_sec
+        << " s so the last force change, rolling straight gait, final "
+        << "unload, and recovery can be observed." << std::endl;
     return -1;
   }
 
@@ -1811,8 +2584,40 @@ int main(const int argc, const char* argv[]) {
   const bool crg_admittance_translation_limit_enabled =
       !(enable_torso_compliance_numeric_test &&
         !enable_torso_compliance_wbc_test);
+  labrob::InteractionGuidedFootstepAdjuster::Parameters
+      gait_mapping_parameters;
+  if (enable_crg_guided_gait_test) {
+    gait_mapping_parameters.continuous_straight_walking = true;
+    // Long, straight MuJoCo pilot. Keep WBC and IS-MPC unchanged while making
+    // each landed translation larger than the observed 2--3 mm foot tracking
+    // error and allowing enough time to dissipate lateral motion.
+    //
+    // Physical interaction force and stride are deliberately decoupled. The
+    // validated 5 N/hand pilot uses admittance_scale=0.25 (800 N/m effective
+    // stiffness), so its steady common displacement is 6.25 mm. A 1.15 1/s
+    // mapping gain raises the steady target from 6.83 mm to about 7.85 mm.
+    // The existing force ramp, activation dwell, and per-landing slew stage
+    // the increase instead of commanding the final stride immediately. Even
+    // larger valid CRG displacements remain
+    // hard-capped at a 9.45 mm target step.
+    // The 3.5 mm per-landing slew ramps the first eight steps. Single support
+    // retains the validated 600 ms duration; the long DS supplies recovery
+    // between swings.
+    gait_mapping_parameters.maximum_continuous_translation_steps = 8;
+    gait_mapping_parameters.starting_duration_msec = 600;
+    gait_mapping_parameters.single_support_duration_msec = 600;
+    gait_mapping_parameters.double_support_duration_msec = 1500;
+    gait_mapping_parameters.stopping_duration_msec = 2000;
+    gait_mapping_parameters.maximum_forward_velocity_mps = 0.0045;
+    gait_mapping_parameters.maximum_step_length_m = 0.015;
+    gait_mapping_parameters.maximum_step_length_change_m = 0.0035;
+    gait_mapping_parameters.common_motion_kp_per_sec = 1.15;
+    gait_mapping_parameters.maximum_hand_displacement_m =
+        crg_admittance_translation_limit_m;
+  }
   std::ostringstream metadata_stream;
-  metadata_stream << "crg_rho=" << crg_rho << "\n"
+  metadata_stream << std::setprecision(17)
+                  << "crg_rho=" << crg_rho << "\n"
                   << "crg_admittance_scale="
                   << crg_admittance_scale << "\n"
                   << "crg_arm_ma_translation_kg="
@@ -1841,14 +2646,96 @@ int main(const int argc, const char* argv[]) {
                   << (enable_torso_compliance_wbc_test ? 1 : 0) << "\n"
                   << "wbc_use_interaction_wrench="
                   << (wbc_use_interaction_wrench ? 1 : 0) << "\n"
+                  << "gait_from_crg="
+                  << (enable_crg_guided_gait_test ? 1 : 0) << "\n"
+                  << "gait_common_deadband_m="
+                  << gait_mapping_parameters.common_motion_deadband_m << "\n"
+                  << "gait_common_kp_per_sec="
+                  << gait_mapping_parameters.common_motion_kp_per_sec << "\n"
+                  << "gait_activation_dwell_msec="
+                  << gait_mapping_parameters
+                         .interaction_activation_dwell_msec
+                  << "\n"
+                  << "gait_continuous_straight_walking="
+                  << (enable_crg_guided_gait_test ? 1 : 0) << "\n"
+                  << "gait_continuous_replanning_steps="
+                  << gait_mapping_parameters.continuous_replanning_steps
+                  << "\n"
+                  << "gait_maximum_continuous_translation_steps="
+                  << gait_mapping_parameters
+                         .maximum_continuous_translation_steps
+                  << "\n"
+                  << "gait_maximum_step_length_change_m="
+                  << gait_mapping_parameters.maximum_step_length_change_m
+                  << "\n"
+                  << "gait_maximum_step_length_m="
+                  << gait_mapping_parameters.maximum_step_length_m
+                  << "\n"
+                  << "gait_maximum_forward_velocity_mps="
+                  << gait_mapping_parameters.maximum_forward_velocity_mps
+                  << "\n"
+                  << "gait_maximum_hand_displacement_m="
+                  << gait_mapping_parameters.maximum_hand_displacement_m
+                  << "\n"
+                  << "gait_starting_duration_msec="
+                  << gait_mapping_parameters.starting_duration_msec
+                  << "\n"
+                  << "gait_single_support_duration_msec="
+                  << gait_mapping_parameters.single_support_duration_msec
+                  << "\n"
+                  << "gait_double_support_duration_msec="
+                  << gait_mapping_parameters.double_support_duration_msec
+                  << "\n"
+                  << "gait_stopping_duration_msec="
+                  << gait_mapping_parameters.stopping_duration_msec
+                  << "\n"
                   << "external_force_start_sec="
                   << external_force_start_sec << "\n"
                   << "external_force_duration_sec="
                   << external_force_duration_sec << "\n"
                   << "external_force_ramp_sec="
                   << external_force_ramp_sec << "\n"
-                  << "expected_stop_sec=" << stop_time_sec << "\n"
-                  << "command=";
+                  << "external_fx_profile_mode="
+                  << (use_segmented_fx_profile ? "segmented" : "legacy")
+                  << "\n"
+                  << "external_fx_profile_segment_count="
+                  << (use_segmented_fx_profile
+                          ? external_fx_segments.size()
+                          : static_cast<std::size_t>(
+                                enable_external_left_force_test ||
+                                enable_external_right_force_test))
+                  << "\n";
+  double metadata_segment_end_sec = external_force_start_sec;
+  for (std::size_t index = 0;
+       index < external_fx_segments.size();
+       ++index) {
+    const auto& segment = external_fx_segments[index];
+    const double segment_start_sec = metadata_segment_end_sec;
+    metadata_segment_end_sec += segment.duration_sec;
+    metadata_stream
+        << "external_fx_segment_" << index << "="
+        << segment_start_sec << ","
+        << metadata_segment_end_sec << ","
+        << std::llround(segment_start_sec / 0.002) << ","
+        << std::llround(metadata_segment_end_sec / 0.002) << ","
+        << segment.left_fx_newton << ","
+        << segment.right_fx_newton << "\n";
+  }
+  if (!use_segmented_fx_profile &&
+      (enable_external_left_force_test ||
+       enable_external_right_force_test)) {
+    metadata_stream
+        << "external_fx_segment_0="
+        << external_force_start_sec << ","
+        << external_force_start_sec + external_force_duration_sec << ","
+        << external_force_start_tick << ","
+        << external_force_end_tick << ","
+        << external_left_fx_newton << ","
+        << external_right_fx_newton << "\n";
+  }
+  metadata_stream
+      << "expected_stop_sec=" << stop_time_sec << "\n"
+      << "command=";
   for (int i = 0; i < argc; ++i) {
     if (i > 0) {
       metadata_stream << " ";
@@ -2146,6 +3033,12 @@ int main(const int argc, const char* argv[]) {
   compliance_params.S_allocation_right.setZero();
   compliance_params.S_allocation_left.topLeftCorner<3, 3>().setIdentity();
   compliance_params.S_allocation_right.topLeftCorner<3, 3>().setIdentity();
+  if (enable_crg_guided_gait_test) {
+    // The gait source is the filtered pre-allocation CRG translation. The
+    // default diagnostic path otherwise leaves these hand selectors at zero.
+    compliance_params.S_left.topLeftCorner<3, 3>().setIdentity();
+    compliance_params.S_right.topLeftCorner<3, 3>().setIdentity();
+  }
   if (enable_torso_compliance_wbc_test) {
     // In the controlled force experiment rho is meant to be the fraction of
     // motion along each excited compliance direction. Penalizing unexcited
@@ -2262,7 +3155,8 @@ int main(const int argc, const char* argv[]) {
           ? crg_ka_translation * crg_admittance_translation_limit_m
           : std::numeric_limits<double>::quiet_NaN();
   const double max_external_force_component_n = std::max(
-      {std::abs(external_left_fx_newton),
+      {external_fx_profile_max_force_n,
+       std::abs(external_left_fx_newton),
        std::abs(external_left_fy_newton),
        std::abs(external_left_fz_newton),
        std::abs(external_right_fx_newton),
@@ -2292,7 +3186,11 @@ int main(const int argc, const char* argv[]) {
   std::cout << "CRG params: rho=" << crg_rho
             << ", admittance_scale=" << crg_admittance_scale
             << ", mode="
-            << (enable_torso_compliance_wbc_test ? "HAND_AND_TORSO" : "diagnostic")
+            << (enable_torso_compliance_wbc_test
+                    ? "HAND_AND_TORSO"
+                    : (enable_crg_guided_gait_test
+                           ? "HAND_ONLY_GAIT_SOURCE"
+                           : "diagnostic"))
             << ", Kb_rpy=("
             << compliance_params.Kb.diagonal().tail<3>().transpose()
             << "), Ma_translation=("
@@ -2322,6 +3220,67 @@ int main(const int argc, const char* argv[]) {
   bool compliance_wrench_reference_frozen = false;
   
   walking_manager.init(robot_state, armatures);
+  if (enable_any_gait_test) {
+    auto gait_parameters = gait_mapping_parameters;
+    gait_parameters.enabled = true;
+    walking_manager.setInteractionGuidedGaitParameters(gait_parameters);
+  }
+  if (enable_prescribed_gait_velocity_test) {
+    walking_manager.setPrescribedPlanarGaitCommand(
+        Eigen::Vector3d(prescribed_gait_vx_mps, 0.0, 0.0));
+    std::cout
+        << "Phase-1 prescribed gait enabled: vx="
+        << prescribed_gait_vx_mps
+        << " m/s, translation_steps=1"
+        << ", lateral/yaw disabled, one-shot plan."
+        << std::endl;
+  } else if (enable_crg_guided_gait_test) {
+    std::cout
+        << "Long straight CRG gait source enabled: "
+        << "filtered pre-allocation hand translation, "
+        << "deadband=" << gait_mapping_parameters.common_motion_deadband_m
+        << " m, Kp=" << gait_mapping_parameters.common_motion_kp_per_sec
+        << " 1/s, dwell="
+        << gait_mapping_parameters.interaction_activation_dwell_msec
+        << " ms, rolling 3-step straight-only horizon, "
+        << "maximum executed steps="
+        << gait_mapping_parameters.maximum_continuous_translation_steps
+        << ", "
+        << "maximum step="
+        << gait_mapping_parameters.maximum_step_length_m
+        << " m, maximum vx="
+        << gait_mapping_parameters.maximum_forward_velocity_mps
+        << " m/s, "
+        << "step change <= "
+        << gait_mapping_parameters.maximum_step_length_change_m
+        << " m per landing, SS/DS="
+        << gait_mapping_parameters.single_support_duration_msec << "/"
+        << gait_mapping_parameters.double_support_duration_msec
+        << " ms, stopping="
+        << gait_mapping_parameters.stopping_duration_msec << " ms. "
+        << "CRG[k] is consumed by WalkingManager[k+1]; existing WBC "
+        << "compliance/known-wrench interfaces are active without changing "
+        << "the WBC solver."
+        << std::endl;
+  } else if (enable_hand_displacement_gait_test) {
+    labrob::InteractionGuidedFootstepAdjuster::HandInteractionInput
+        gait_interaction_input;
+    gait_interaction_input.enabled = true;
+    gait_interaction_input.valid = true;
+    gait_interaction_input.left_displacement_world_m =
+        Eigen::Vector3d(gait_left_hand_dx_m, 0.0, 0.0);
+    gait_interaction_input.right_displacement_world_m =
+        Eigen::Vector3d(gait_right_hand_dx_m, 0.0, 0.0);
+    walking_manager.setHandGaitInteractionInput(
+        gait_interaction_input);
+    std::cout
+        << "Phase-2 prescribed hand interaction enabled: "
+        << "left_dx=" << gait_left_hand_dx_m
+        << " m, right_dx=" << gait_right_hand_dx_m
+        << " m, frame=LOCAL_WORLD_ALIGNED, dwell=0.25 s, translation-only "
+        << "one-shot plan; differential/yaw output is diagnostic."
+        << std::endl;
+  }
   const int wbc_num_joints = walking_manager.getRobotModel().nv - 6;
   if (wbc_num_joints != G1_NUM_MOTOR) {
     std::cerr << "WBC model joint count mismatch: expected " << G1_NUM_MOTOR
@@ -2332,7 +3291,16 @@ int main(const int argc, const char* argv[]) {
   estimate_force.initialize(walking_manager.getRobotModel());
   const int left_wrist_body_id = mj_name2id(mj_model_ptr, mjOBJ_BODY, "left_wrist_yaw_link");
   const int right_wrist_body_id = mj_name2id(mj_model_ptr, mjOBJ_BODY, "right_wrist_yaw_link");
-  if (enable_external_left_force_test || enable_external_left_torque_test) {
+  if (enable_crg_guided_gait_test &&
+      (left_wrist_body_id < 0 || right_wrist_body_id < 0)) {
+    std::cerr
+        << "--gait-from-crg requires both MuJoCo wrist bodies for the "
+        << "bimanual geometry." << std::endl;
+    return -1;
+  }
+  if (!use_segmented_fx_profile &&
+      (enable_external_left_force_test ||
+       enable_external_left_torque_test)) {
     std::cout << "External MuJoCo wrench test enabled on left wrist: F = ["
               << external_left_fx_newton << ", "
               << external_left_fy_newton << ", "
@@ -2344,7 +3312,9 @@ int main(const int argc, const char* argv[]) {
       std::cout << "Warning: left_wrist_yaw_link body not found, external wrench will be ignored." << std::endl;
     }
   }
-  if (enable_external_right_force_test || enable_external_right_torque_test) {
+  if (!use_segmented_fx_profile &&
+      (enable_external_right_force_test ||
+       enable_external_right_torque_test)) {
     std::cout << "External MuJoCo wrench test enabled on right wrist: F = ["
               << external_right_fx_newton << ", "
               << external_right_fy_newton << ", "
@@ -2354,6 +3324,25 @@ int main(const int argc, const char* argv[]) {
               << external_right_tz_newton_meter << "] N*m" << std::endl;
     if (right_wrist_body_id < 0) {
       std::cout << "Warning: right_wrist_yaw_link body not found, external wrench will be ignored." << std::endl;
+    }
+  }
+  if (use_segmented_fx_profile) {
+    std::cout
+        << "Piecewise-constant bimanual forward-force profile enabled ("
+        << external_fx_segments.size() << " segments):" << std::endl;
+    double segment_start_sec = external_force_start_sec;
+    for (std::size_t index = 0;
+         index < external_fx_segments.size();
+         ++index) {
+      const auto& segment = external_fx_segments[index];
+      const double segment_end_sec =
+          segment_start_sec + segment.duration_sec;
+      std::cout
+          << "  segment " << index << ": [" << segment_start_sec
+          << ", " << segment_end_sec << ") s, left/right fx=["
+          << segment.left_fx_newton << ", "
+          << segment.right_fx_newton << "] N" << std::endl;
+      segment_start_sec = segment_end_sec;
     }
   }
   if (enable_external_left_force_test || enable_external_right_force_test ||
@@ -2616,22 +3605,147 @@ int main(const int argc, const char* argv[]) {
 
         const double force_window_start = external_force_start_sec;
         const double force_window_end = external_force_start_sec + external_force_duration_sec;
+        constexpr double force_window_time_tolerance_sec = 1.0e-12;
+        const int64_t current_force_tick = std::llround(
+            mj_data_ptr->time / gait_profile_tick_sec);
         const bool external_force_active =
-          (mj_data_ptr->time >= force_window_start) &&
-          (mj_data_ptr->time <= force_window_end);
+          enable_crg_guided_gait_test
+              ? (current_force_tick >= external_force_start_tick &&
+                 current_force_tick < external_force_end_tick)
+              : ((mj_data_ptr->time >=
+                  force_window_start - force_window_time_tolerance_sec) &&
+                 (mj_data_ptr->time <
+                  force_window_end - force_window_time_tolerance_sec));
+
+        int external_force_segment_index = -1;
+        double external_force_target_left_fx = 0.0;
+        double external_force_target_right_fx = 0.0;
+        double external_force_target_left_fy = 0.0;
+        double external_force_target_left_fz = 0.0;
+        double external_force_target_right_fy = 0.0;
+        double external_force_target_right_fz = 0.0;
+        double external_force_target_left_tx = 0.0;
+        double external_force_target_left_ty = 0.0;
+        double external_force_target_left_tz = 0.0;
+        double external_force_target_right_tx = 0.0;
+        double external_force_target_right_ty = 0.0;
+        double external_force_target_right_tz = 0.0;
+        if (external_force_active) {
+          external_force_target_left_fx = external_left_fx_newton;
+          external_force_target_right_fx = external_right_fx_newton;
+          external_force_target_left_fy = external_left_fy_newton;
+          external_force_target_left_fz = external_left_fz_newton;
+          external_force_target_right_fy = external_right_fy_newton;
+          external_force_target_right_fz = external_right_fz_newton;
+          external_force_target_left_tx =
+              external_left_tx_newton_meter;
+          external_force_target_left_ty =
+              external_left_ty_newton_meter;
+          external_force_target_left_tz =
+              external_left_tz_newton_meter;
+          external_force_target_right_tx =
+              external_right_tx_newton_meter;
+          external_force_target_right_ty =
+              external_right_ty_newton_meter;
+          external_force_target_right_tz =
+              external_right_tz_newton_meter;
+
+          if (use_segmented_fx_profile) {
+            if (enable_crg_guided_gait_test) {
+              const int64_t profile_elapsed_tick =
+                  current_force_tick - external_force_start_tick;
+              for (std::size_t index = 0;
+                   index < external_fx_segments.size();
+                   ++index) {
+                if (profile_elapsed_tick <
+                        external_fx_segment_end_offset_ticks[index] ||
+                    index + 1 == external_fx_segments.size()) {
+                  external_force_segment_index =
+                      static_cast<int>(index);
+                  external_force_target_left_fx =
+                      external_fx_segments[index].left_fx_newton;
+                  external_force_target_right_fx =
+                      external_fx_segments[index].right_fx_newton;
+                  break;
+                }
+              }
+            } else {
+              const double profile_elapsed_sec =
+                  mj_data_ptr->time - force_window_start;
+              double segment_end_offset_sec = 0.0;
+              for (std::size_t index = 0;
+                   index < external_fx_segments.size();
+                   ++index) {
+                segment_end_offset_sec +=
+                    external_fx_segments[index].duration_sec;
+                if (profile_elapsed_sec <
+                        segment_end_offset_sec -
+                            force_window_time_tolerance_sec ||
+                    index + 1 == external_fx_segments.size()) {
+                  external_force_segment_index =
+                      static_cast<int>(index);
+                  external_force_target_left_fx =
+                      external_fx_segments[index].left_fx_newton;
+                  external_force_target_right_fx =
+                      external_fx_segments[index].right_fx_newton;
+                  break;
+                }
+              }
+            }
+          } else {
+            external_force_segment_index = 0;
+          }
+        }
 
         double external_force_scale = 0.0;
         if (external_force_active) {
           if (external_force_ramp_sec > 0.0) {
-            const double elapsed = mj_data_ptr->time - force_window_start;
-            const double remaining = force_window_end - mj_data_ptr->time;
+            const double elapsed =
+                enable_crg_guided_gait_test
+                    ? static_cast<double>(
+                          current_force_tick -
+                          external_force_start_tick) *
+                          gait_profile_tick_sec
+                    : mj_data_ptr->time - force_window_start;
+            const double remaining =
+                enable_crg_guided_gait_test
+                    ? static_cast<double>(
+                          external_force_end_tick -
+                          current_force_tick) *
+                          gait_profile_tick_sec
+                    : force_window_end - mj_data_ptr->time;
             const double ramp_up = std::min(1.0, elapsed / external_force_ramp_sec);
             const double ramp_down = std::min(1.0, remaining / external_force_ramp_sec);
-            external_force_scale = std::min(ramp_up, ramp_down);
+            external_force_scale = std::clamp(std::min(ramp_up, ramp_down), 0.0, 1.0);
           } else {
             external_force_scale = 1.0;
           }
         }
+
+        const double applied_left_fx =
+            external_force_target_left_fx * external_force_scale;
+        const double applied_left_fy =
+            external_force_target_left_fy * external_force_scale;
+        const double applied_left_fz =
+            external_force_target_left_fz * external_force_scale;
+        const double applied_right_fx =
+            external_force_target_right_fx * external_force_scale;
+        const double applied_right_fy =
+            external_force_target_right_fy * external_force_scale;
+        const double applied_right_fz =
+            external_force_target_right_fz * external_force_scale;
+        const double applied_left_tx =
+            external_force_target_left_tx * external_force_scale;
+        const double applied_left_ty =
+            external_force_target_left_ty * external_force_scale;
+        const double applied_left_tz =
+            external_force_target_left_tz * external_force_scale;
+        const double applied_right_tx =
+            external_force_target_right_tx * external_force_scale;
+        const double applied_right_ty =
+            external_force_target_right_ty * external_force_scale;
+        const double applied_right_tz =
+            external_force_target_right_tz * external_force_scale;
 
         const bool left_wrench_enabled = (enable_external_left_force_test || enable_external_left_torque_test);
         const bool right_wrench_enabled = (enable_external_right_force_test || enable_external_right_torque_test);
@@ -2641,14 +3755,14 @@ int main(const int argc, const char* argv[]) {
            (right_wrench_enabled && right_wrist_body_id >= 0))) {
         if (left_wrench_enabled && left_wrist_body_id >= 0) {
           const mjtNum force_world_left[3] = {
-            static_cast<mjtNum>(external_left_fx_newton * external_force_scale),
-            static_cast<mjtNum>(external_left_fy_newton * external_force_scale),
-            static_cast<mjtNum>(external_left_fz_newton * external_force_scale)
+            static_cast<mjtNum>(applied_left_fx),
+            static_cast<mjtNum>(applied_left_fy),
+            static_cast<mjtNum>(applied_left_fz)
           };
           const mjtNum torque_world_left[3] = {
-            static_cast<mjtNum>(external_left_tx_newton_meter * external_force_scale),
-            static_cast<mjtNum>(external_left_ty_newton_meter * external_force_scale),
-            static_cast<mjtNum>(external_left_tz_newton_meter * external_force_scale)
+            static_cast<mjtNum>(applied_left_tx),
+            static_cast<mjtNum>(applied_left_ty),
+            static_cast<mjtNum>(applied_left_tz)
           };
           mj_data_ptr->xfrc_applied[6 * left_wrist_body_id + 0] = force_world_left[0];
           mj_data_ptr->xfrc_applied[6 * left_wrist_body_id + 1] = force_world_left[1];
@@ -2660,14 +3774,14 @@ int main(const int argc, const char* argv[]) {
 
         if (right_wrench_enabled && right_wrist_body_id >= 0) {
           const mjtNum force_world_right[3] = {
-            static_cast<mjtNum>(external_right_fx_newton * external_force_scale),
-            static_cast<mjtNum>(external_right_fy_newton * external_force_scale),
-            static_cast<mjtNum>(external_right_fz_newton * external_force_scale)
+            static_cast<mjtNum>(applied_right_fx),
+            static_cast<mjtNum>(applied_right_fy),
+            static_cast<mjtNum>(applied_right_fz)
           };
           const mjtNum torque_world_right[3] = {
-            static_cast<mjtNum>(external_right_tx_newton_meter * external_force_scale),
-            static_cast<mjtNum>(external_right_ty_newton_meter * external_force_scale),
-            static_cast<mjtNum>(external_right_tz_newton_meter * external_force_scale)
+            static_cast<mjtNum>(applied_right_tx),
+            static_cast<mjtNum>(applied_right_ty),
+            static_cast<mjtNum>(applied_right_tz)
           };
           mj_data_ptr->xfrc_applied[6 * right_wrist_body_id + 0] = force_world_right[0];
           mj_data_ptr->xfrc_applied[6 * right_wrist_body_id + 1] = force_world_right[1];
@@ -2686,12 +3800,12 @@ int main(const int argc, const char* argv[]) {
         left_force_point_world[0] = mj_data_ptr->xipos[3 * left_wrist_body_id + 0];
         left_force_point_world[1] = mj_data_ptr->xipos[3 * left_wrist_body_id + 1];
         left_force_point_world[2] = mj_data_ptr->xipos[3 * left_wrist_body_id + 2];
-        left_force_world[0] = static_cast<mjtNum>(external_left_fx_newton * external_force_scale);
-        left_force_world[1] = static_cast<mjtNum>(external_left_fy_newton * external_force_scale);
-        left_force_world[2] = static_cast<mjtNum>(external_left_fz_newton * external_force_scale);
-        left_torque_world[0] = static_cast<mjtNum>(external_left_tx_newton_meter * external_force_scale);
-        left_torque_world[1] = static_cast<mjtNum>(external_left_ty_newton_meter * external_force_scale);
-        left_torque_world[2] = static_cast<mjtNum>(external_left_tz_newton_meter * external_force_scale);
+        left_force_world[0] = static_cast<mjtNum>(applied_left_fx);
+        left_force_world[1] = static_cast<mjtNum>(applied_left_fy);
+        left_force_world[2] = static_cast<mjtNum>(applied_left_fz);
+        left_torque_world[0] = static_cast<mjtNum>(applied_left_tx);
+        left_torque_world[1] = static_cast<mjtNum>(applied_left_ty);
+        left_torque_world[2] = static_cast<mjtNum>(applied_left_tz);
         left_force_enabled = true;
       }
 
@@ -2703,12 +3817,12 @@ int main(const int argc, const char* argv[]) {
         right_force_point_world[0] = mj_data_ptr->xipos[3 * right_wrist_body_id + 0];
         right_force_point_world[1] = mj_data_ptr->xipos[3 * right_wrist_body_id + 1];
         right_force_point_world[2] = mj_data_ptr->xipos[3 * right_wrist_body_id + 2];
-        right_force_world[0] = static_cast<mjtNum>(external_right_fx_newton * external_force_scale);
-        right_force_world[1] = static_cast<mjtNum>(external_right_fy_newton * external_force_scale);
-        right_force_world[2] = static_cast<mjtNum>(external_right_fz_newton * external_force_scale);
-        right_torque_world[0] = static_cast<mjtNum>(external_right_tx_newton_meter * external_force_scale);
-        right_torque_world[1] = static_cast<mjtNum>(external_right_ty_newton_meter * external_force_scale);
-        right_torque_world[2] = static_cast<mjtNum>(external_right_tz_newton_meter * external_force_scale);
+        right_force_world[0] = static_cast<mjtNum>(applied_right_fx);
+        right_force_world[1] = static_cast<mjtNum>(applied_right_fy);
+        right_force_world[2] = static_cast<mjtNum>(applied_right_fz);
+        right_torque_world[0] = static_cast<mjtNum>(applied_right_tx);
+        right_torque_world[1] = static_cast<mjtNum>(applied_right_ty);
+        right_torque_world[2] = static_cast<mjtNum>(applied_right_tz);
         right_force_enabled = true;
       }
 
@@ -2733,24 +3847,24 @@ int main(const int argc, const char* argv[]) {
       Eigen::Vector3d right_torque_gt = Eigen::Vector3d::Zero();
       if (external_force_active) {
         if (enable_external_left_force_test && left_wrist_body_id >= 0) {
-          left_force_gt.x() = external_left_fx_newton * external_force_scale;
-          left_force_gt.y() = external_left_fy_newton * external_force_scale;
-          left_force_gt.z() = external_left_fz_newton * external_force_scale;
+          left_force_gt.x() = applied_left_fx;
+          left_force_gt.y() = applied_left_fy;
+          left_force_gt.z() = applied_left_fz;
         }
         if (enable_external_right_force_test && right_wrist_body_id >= 0) {
-          right_force_gt.x() = external_right_fx_newton * external_force_scale;
-          right_force_gt.y() = external_right_fy_newton * external_force_scale;
-          right_force_gt.z() = external_right_fz_newton * external_force_scale;
+          right_force_gt.x() = applied_right_fx;
+          right_force_gt.y() = applied_right_fy;
+          right_force_gt.z() = applied_right_fz;
         }
         if (enable_external_left_torque_test && left_wrist_body_id >= 0) {
-          left_torque_gt.x() = external_left_tx_newton_meter * external_force_scale;
-          left_torque_gt.y() = external_left_ty_newton_meter * external_force_scale;
-          left_torque_gt.z() = external_left_tz_newton_meter * external_force_scale;
+          left_torque_gt.x() = applied_left_tx;
+          left_torque_gt.y() = applied_left_ty;
+          left_torque_gt.z() = applied_left_tz;
         }
         if (enable_external_right_torque_test && right_wrist_body_id >= 0) {
-          right_torque_gt.x() = external_right_tx_newton_meter * external_force_scale;
-          right_torque_gt.y() = external_right_ty_newton_meter * external_force_scale;
-          right_torque_gt.z() = external_right_tz_newton_meter * external_force_scale;
+          right_torque_gt.x() = applied_right_tx;
+          right_torque_gt.y() = applied_right_ty;
+          right_torque_gt.z() = applied_right_tz;
         }
         // MuJoCo applies xfrc_applied at the body COM (xipos). Convert its
         // torque to the wrist body-frame origin used by the Pinocchio force
@@ -2779,6 +3893,14 @@ int main(const int argc, const char* argv[]) {
         }
       }
       wrist_force_time_log.push_back(mj_data_ptr->time);
+      external_force_segment_index_log.push_back(
+          external_force_segment_index);
+      external_force_target_left_fx_log.push_back(
+          external_force_target_left_fx);
+      external_force_target_right_fx_log.push_back(
+          external_force_target_right_fx);
+      external_force_envelope_scale_log.push_back(
+          external_force_scale);
       left_wrist_force_gt_log.push_back(left_force_gt);
       right_wrist_force_gt_log.push_back(right_force_gt);
       left_wrist_torque_gt_log.push_back(left_torque_gt);
@@ -3028,7 +4150,8 @@ int main(const int argc, const char* argv[]) {
         motor_state_data = measured_motor_state;
       }
 
-	      estimate_force.update(robot_state);
+		      wrist_force_measurement_time_log.push_back(mj_data_ptr->time);
+		      estimate_force.update(robot_state);
 	      left_wrist_wrench_log.push_back(estimate_force.getLeftWristWrench());
 	      right_wrist_wrench_log.push_back(estimate_force.getRightWristWrench());
 	      left_wrist_wrench_filtered_log.push_back(estimate_force.getLeftWristWrenchFiltered());
@@ -3173,6 +4296,62 @@ int main(const int argc, const char* argv[]) {
 	        compliance_delta_dx_right_log.push_back(compliance_output.delta_dxc_right);
 	        compliance_delta_ddx_left_log.push_back(compliance_output.delta_ddxc_left);
 	        compliance_delta_ddx_right_log.push_back(compliance_output.delta_ddxc_right);
+
+	        if (enable_crg_guided_gait_test) {
+	          const bool gait_source_ready =
+	              !stop_requested &&
+	              external_force_active &&
+	              (!enable_torso_compliance_wbc_test ||
+	               (wbc_compliance_active &&
+	                compliance_wrench_reference_frozen));
+	          const bool gait_input_valid =
+	              gait_source_ready && compliance_output.valid;
+
+	          crg_gait_input_time_log.push_back(current_time);
+	          crg_gait_input_valid_log.push_back(
+	              gait_input_valid ? 1 : 0);
+	          crg_gait_delta_xc_left_filtered_log.push_back(
+	              compliance_output.delta_xc_left_filtered);
+	          crg_gait_delta_xc_right_filtered_log.push_back(
+	              compliance_output.delta_xc_right_filtered);
+
+	          if (gait_input_valid) {
+	            labrob::InteractionGuidedFootstepAdjuster::
+	                HandInteractionInput gait_interaction_input;
+	            gait_interaction_input.enabled = true;
+	            gait_interaction_input.valid = true;
+	            gait_interaction_input.left_displacement_world_m =
+	                compliance_output.delta_xc_left_filtered.head<3>();
+	            gait_interaction_input.right_displacement_world_m =
+	                compliance_output.delta_xc_right_filtered.head<3>();
+	            gait_interaction_input.use_explicit_hand_positions = true;
+	            gait_interaction_input.left_hand_position_world_m =
+	                Eigen::Vector3d(
+	                    mj_data_ptr->xpos[3 * left_wrist_body_id + 0],
+	                    mj_data_ptr->xpos[3 * left_wrist_body_id + 1],
+	                    mj_data_ptr->xpos[3 * left_wrist_body_id + 2]);
+	            gait_interaction_input.right_hand_position_world_m =
+	                Eigen::Vector3d(
+	                    mj_data_ptr->xpos[3 * right_wrist_body_id + 0],
+	                    mj_data_ptr->xpos[3 * right_wrist_body_id + 1],
+	                    mj_data_ptr->xpos[3 * right_wrist_body_id + 2]);
+	            walking_manager.setHandGaitInteractionInput(
+	                gait_interaction_input);
+		          } else if (!gait_source_ready) {
+		            // Never retain a stale valid CRG sample across a failed update.
+		            walking_manager.clearHandGaitInteractionInput();
+		          } else {
+		            // Keep a bad CRG sample distinct from a confirmed force
+		            // release. Motion is cancelled, but a transient failure must
+		            // not rearm a held interaction after its step safety limit.
+		            labrob::InteractionGuidedFootstepAdjuster::
+		                HandInteractionInput invalid_gait_interaction_input;
+		            invalid_gait_interaction_input.enabled = true;
+		            invalid_gait_interaction_input.valid = false;
+		            walking_manager.setHandGaitInteractionInput(
+		                invalid_gait_interaction_input);
+		          }
+	        }
 
 	        if (enable_torso_compliance_numeric_test) {
 	          compliance_torso_time_log.push_back(current_time);
@@ -3410,9 +4589,17 @@ int main(const int argc, const char* argv[]) {
 	          next_tick = end_sleep;
 	      }
 
-	      if (stop_time_sec > 0.0 && mj_data_ptr->time >= stop_time_sec) {
-	        stop_requested = true;
-	      }
+		      const bool bounded_stop_reached =
+		          stop_time_sec > 0.0 &&
+		          (enable_crg_guided_gait_test
+		               ? std::llround(
+		                     mj_data_ptr->time /
+		                     gait_profile_tick_sec) >=
+		                     stop_time_tick
+		               : mj_data_ptr->time >= stop_time_sec);
+		      if (bounded_stop_reached) {
+		        stop_requested = true;
+		      }
 	    }
 
 	    if (stop_requested) {
