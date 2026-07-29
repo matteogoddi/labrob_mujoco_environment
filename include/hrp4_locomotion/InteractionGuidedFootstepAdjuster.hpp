@@ -7,6 +7,7 @@
 
 #include <Eigen/Core>
 
+#include <hrp4_locomotion/CooperativeYawGaitGate.hpp>
 #include <hrp4_locomotion/Foot.hpp>
 #include <hrp4_locomotion/FootstepPlanElement.hpp>
 #include <hrp4_locomotion/SE3.hpp>
@@ -18,14 +19,11 @@ namespace labrob {
  * Builds a conservative, finite footstep plan from a prescribed planar
  * velocity command.
  *
- * The guarded execution modes intentionally execute only forward motion. The
- * default remains the validated one-shot plan. Continuous straight walking is
- * opt-in and only replaces the future plan tail at double-support boundaries.
- * The public
- * command remains three-dimensional so the interaction-to-command mapping can
- * be extended without changing the WalkingManager interface. Lateral, reverse,
- * and yaw execution remain disabled until their support constraints are
- * validated.
+ * The default remains the validated one-shot forward plan. Continuous
+ * forward walking is opt-in and only replaces the future plan tail at
+ * double-support boundaries. A second opt-in layer permits a tightly bounded
+ * yaw increment after a physical bimanual yaw-moment gate opens. Lateral,
+ * reverse, and in-place yaw motion remain disabled.
  */
 class InteractionGuidedFootstepAdjuster {
  public:
@@ -75,6 +73,18 @@ class InteractionGuidedFootstepAdjuster {
     double maximum_hand_displacement_m = 0.03;
     double nominal_hand_separation_m = 0.50;
     int64_t interaction_activation_dwell_msec = 250;
+
+    // Optional thresholded cooperative turning. The moment gate is kept in a
+    // separate module so the decision to rotate is independent of CRG's rho
+    // allocation. With yaw_gate.enabled=false, every existing straight-gait
+    // path remains locked to omega_z=0.
+    CooperativeYawGaitGate::Parameters yaw_gate;
+    double minimum_yaw_hand_separation_m = 0.20;
+    double maximum_yaw_step_rad = 0.008;
+    double maximum_yaw_step_change_rad = 0.003;
+    // IS-MPC currently uses a world-axis-aligned support rectangle, so the
+    // first validation is deliberately limited to about two degrees.
+    double maximum_cumulative_yaw_rad = 0.035;
   };
 
   struct HandInteractionInput {
@@ -93,6 +103,12 @@ class InteractionGuidedFootstepAdjuster {
         Eigen::Vector3d::Zero();
     Eigen::Vector3d right_hand_position_world_m =
         Eigen::Vector3d::Zero();
+
+    // Net yaw moment of the two applied hand forces about their midpoint,
+    // expressed in the world +z convention. It is intentionally measured
+    // before CRG rho allocation.
+    bool use_pair_yaw_moment = false;
+    double pair_yaw_moment_nm = 0.0;
   };
 
   struct UpdateResult {
@@ -119,6 +135,16 @@ class InteractionGuidedFootstepAdjuster {
     Eigen::Vector3d generated_planar_command =
         Eigen::Vector3d::Zero();
     double cooperative_yaw_error_rad = 0.0;
+    double pair_yaw_moment_nm = 0.0;
+    bool yaw_gate_input_valid = false;
+    bool yaw_gate_active = false;
+    bool yaw_gate_activated = false;
+    bool yaw_gate_deactivated = false;
+    double desired_yaw_step_rad = 0.0;
+    double applied_yaw_step_rad = 0.0;
+    double cumulative_yaw_rad = 0.0;
+    bool yaw_step_slew_limited = false;
+    bool yaw_cumulative_limit_reached = false;
     bool interaction_dwell_satisfied = false;
   };
 
@@ -188,11 +214,30 @@ class InteractionGuidedFootstepAdjuster {
 
   double rateLimitedStepLength(double desired_step_length_m) const;
 
+  double desiredYawStep(
+      const Eigen::Vector3d& planar_command) const;
+
+  double rateLimitedYawStep(
+      double desired_yaw_step_rad,
+      bool& slew_limited,
+      bool& cumulative_limit_reached) const;
+
   std::deque<FootstepPlanElement> buildStraightPlanTail(
       const SE3& left_foot,
       const SE3& right_foot,
       Foot first_support_foot,
       double step_length_m,
+      int translation_step_count,
+      bool include_starting,
+      bool align_center_to_support_station,
+      bool include_closing_step) const;
+
+  std::deque<FootstepPlanElement> buildTurningPlanTail(
+      const SE3& left_foot,
+      const SE3& right_foot,
+      Foot first_support_foot,
+      double step_length_m,
+      double yaw_step_rad,
       int translation_step_count,
       bool include_starting,
       bool align_center_to_support_station,
@@ -204,6 +249,7 @@ class InteractionGuidedFootstepAdjuster {
       int64_t current_phase_start_msec) const;
 
   Parameters parameters_;
+  CooperativeYawGaitGate yaw_gate_;
   Eigen::Vector3d prescribed_command_ = Eigen::Vector3d::Zero();
   HandInteractionInput hand_interaction_input_;
   CommandSource command_source_ = CommandSource::NONE;
@@ -215,6 +261,8 @@ class InteractionGuidedFootstepAdjuster {
   bool restart_requires_command_release_ = false;
   int64_t last_replanned_phase_start_msec_ = -1;
   double last_applied_step_length_m_ = 0.0;
+  double last_applied_yaw_step_rad_ = 0.0;
+  double cumulative_yaw_rad_ = 0.0;
   std::size_t plan_revision_ = 0;
   int completed_translation_steps_ = 0;
 };

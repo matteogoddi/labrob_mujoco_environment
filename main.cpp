@@ -1459,6 +1459,16 @@ int main(const int argc, const char* argv[]) {
   double initial_foot_clearance = 0.001;
   bool enable_prescribed_gait_velocity_test = false;
   bool enable_crg_guided_gait_test = false;
+  bool enable_thresholded_yaw_gait_test = false;
+  bool thresholded_yaw_parameter_user_set = false;
+  double gait_yaw_moment_enter_nm = 0.40;
+  double gait_yaw_moment_exit_nm = 0.30;
+  double gait_yaw_error_deadband_rad = 0.002;
+  double gait_yaw_kp_per_sec = 0.35;
+  double gait_yaw_rate_limit_radps = 0.004;
+  double gait_yaw_step_limit_rad = 0.008;
+  double gait_yaw_step_slew_rad = 0.003;
+  double gait_yaw_total_limit_rad = 0.035;
   double prescribed_gait_vx_mps = 0.0;
   bool gait_both_hands_dx_set = false;
   bool gait_left_hand_dx_set = false;
@@ -1810,6 +1820,79 @@ int main(const int argc, const char* argv[]) {
       prescribed_gait_vx_mps = parsed_velocity;
     } else if (a == "--gait-from-crg") {
       enable_crg_guided_gait_test = true;
+    } else if (a == "--gait-thresholded-yaw") {
+      enable_thresholded_yaw_gait_test = true;
+    } else if (a == "--gait-yaw-moment-enter" &&
+               i + 1 < argc) {
+      thresholded_yaw_parameter_user_set = true;
+      if (!parse_finite_double_argument(
+              "--gait-yaw-moment-enter",
+              argv[++i],
+              gait_yaw_moment_enter_nm)) {
+        return -1;
+      }
+    } else if (a == "--gait-yaw-moment-exit" &&
+               i + 1 < argc) {
+      thresholded_yaw_parameter_user_set = true;
+      if (!parse_finite_double_argument(
+              "--gait-yaw-moment-exit",
+              argv[++i],
+              gait_yaw_moment_exit_nm)) {
+        return -1;
+      }
+    } else if (a == "--gait-yaw-error-deadband" &&
+               i + 1 < argc) {
+      thresholded_yaw_parameter_user_set = true;
+      if (!parse_finite_double_argument(
+              "--gait-yaw-error-deadband",
+              argv[++i],
+              gait_yaw_error_deadband_rad)) {
+        return -1;
+      }
+    } else if (a == "--gait-yaw-kp" && i + 1 < argc) {
+      thresholded_yaw_parameter_user_set = true;
+      if (!parse_finite_double_argument(
+              "--gait-yaw-kp",
+              argv[++i],
+              gait_yaw_kp_per_sec)) {
+        return -1;
+      }
+    } else if (a == "--gait-yaw-rate-limit" &&
+               i + 1 < argc) {
+      thresholded_yaw_parameter_user_set = true;
+      if (!parse_finite_double_argument(
+              "--gait-yaw-rate-limit",
+              argv[++i],
+              gait_yaw_rate_limit_radps)) {
+        return -1;
+      }
+    } else if (a == "--gait-yaw-step-limit" &&
+               i + 1 < argc) {
+      thresholded_yaw_parameter_user_set = true;
+      if (!parse_finite_double_argument(
+              "--gait-yaw-step-limit",
+              argv[++i],
+              gait_yaw_step_limit_rad)) {
+        return -1;
+      }
+    } else if (a == "--gait-yaw-step-slew" &&
+               i + 1 < argc) {
+      thresholded_yaw_parameter_user_set = true;
+      if (!parse_finite_double_argument(
+              "--gait-yaw-step-slew",
+              argv[++i],
+              gait_yaw_step_slew_rad)) {
+        return -1;
+      }
+    } else if (a == "--gait-yaw-total-limit" &&
+               i + 1 < argc) {
+      thresholded_yaw_parameter_user_set = true;
+      if (!parse_finite_double_argument(
+              "--gait-yaw-total-limit",
+              argv[++i],
+              gait_yaw_total_limit_rad)) {
+        return -1;
+      }
     } else if (
         a == "--gait-test-both-hands-dx" &&
         i + 1 < argc) {
@@ -1985,6 +2068,17 @@ int main(const int argc, const char* argv[]) {
             << "    every generated hand value must remain in [0, 8] N.\n"
             << "    Phase 3 rejects lateral/vertical force and direct wrist torque inputs.\n"
             << "    --auto-save-logs writes the streamed values to /tmp/crg_gait_input.txt.\n"
+            << "  --gait-thresholded-yaw\n"
+            << "    Opt-in small-angle turning during --gait-from-crg. The gate uses the\n"
+            << "    measured two-hand yaw moment before rho allocation; no in-place turn.\n"
+            << "  --gait-yaw-moment-enter <N*m> (default 0.40)\n"
+            << "  --gait-yaw-moment-exit <N*m> (default 0.30, must be below enter)\n"
+            << "  --gait-yaw-error-deadband <rad> (default 0.002)\n"
+            << "  --gait-yaw-kp <1/s> (default 0.35)\n"
+            << "  --gait-yaw-rate-limit <rad/s> (default 0.004)\n"
+            << "  --gait-yaw-step-limit <rad> (default 0.008, hard maximum)\n"
+            << "  --gait-yaw-step-slew <rad/landing> (default 0.003)\n"
+            << "  --gait-yaw-total-limit <rad> (default 0.035, hard maximum)\n"
             << "  --gait-test-both-hands-dx <m>\n"
             << "    Applies the same prescribed world/LWA x displacement to both hands.\n"
             << "  --gait-test-left-hand-dx <m> --gait-test-right-hand-dx <m>\n"
@@ -2055,6 +2149,50 @@ int main(const int argc, const char* argv[]) {
       enable_prescribed_gait_velocity_test ||
       enable_hand_displacement_gait_test ||
       enable_crg_guided_gait_test;
+  if (enable_thresholded_yaw_gait_test &&
+      !enable_crg_guided_gait_test) {
+    std::cerr
+        << "--gait-thresholded-yaw requires --gait-from-crg."
+        << std::endl;
+    return -1;
+  }
+  if (thresholded_yaw_parameter_user_set &&
+      !enable_thresholded_yaw_gait_test) {
+    std::cerr
+        << "The --gait-yaw-* parameters require "
+        << "--gait-thresholded-yaw." << std::endl;
+    return -1;
+  }
+  if (enable_thresholded_yaw_gait_test &&
+      (!std::isfinite(gait_yaw_moment_enter_nm) ||
+       !std::isfinite(gait_yaw_moment_exit_nm) ||
+       gait_yaw_moment_exit_nm < 0.0 ||
+       gait_yaw_moment_enter_nm <=
+           gait_yaw_moment_exit_nm ||
+       !std::isfinite(gait_yaw_error_deadband_rad) ||
+       gait_yaw_error_deadband_rad < 0.0 ||
+       !std::isfinite(gait_yaw_kp_per_sec) ||
+       gait_yaw_kp_per_sec <= 0.0 ||
+       !std::isfinite(gait_yaw_rate_limit_radps) ||
+       gait_yaw_rate_limit_radps <= 0.0 ||
+       !std::isfinite(gait_yaw_step_limit_rad) ||
+       gait_yaw_step_limit_rad <= 0.0 ||
+       gait_yaw_step_limit_rad > 0.008 ||
+       !std::isfinite(gait_yaw_step_slew_rad) ||
+       gait_yaw_step_slew_rad <= 0.0 ||
+       gait_yaw_step_slew_rad >
+           gait_yaw_step_limit_rad ||
+       !std::isfinite(gait_yaw_total_limit_rad) ||
+       gait_yaw_total_limit_rad <
+           gait_yaw_step_limit_rad ||
+       gait_yaw_total_limit_rad > 0.035)) {
+    std::cerr
+        << "Thresholded yaw gait requires enter > exit >= 0, "
+        << "positive finite gain/rate, step <= 0.008 rad, "
+        << "0 < slew <= step, and step <= total <= 0.035 rad."
+        << std::endl;
+    return -1;
+  }
   constexpr double crg_gait_max_forward_force_n = 8.0;
   constexpr double crg_gait_zero_wrench_tolerance = 1.0e-12;
   constexpr double crg_gait_activation_dwell_sec = 0.25;
@@ -2766,6 +2904,30 @@ int main(const int argc, const char* argv[]) {
     gait_mapping_parameters.common_motion_kp_per_sec = 1.15;
     gait_mapping_parameters.maximum_hand_displacement_m =
         crg_admittance_translation_limit_m;
+    if (enable_thresholded_yaw_gait_test) {
+      gait_mapping_parameters.yaw_gate.enabled = true;
+      gait_mapping_parameters.yaw_gate
+          .activation_moment_threshold_nm =
+          gait_yaw_moment_enter_nm;
+      gait_mapping_parameters.yaw_gate
+          .deactivation_moment_threshold_nm =
+          gait_yaw_moment_exit_nm;
+      gait_mapping_parameters.yaw_gate
+          .yaw_error_deadband_rad =
+          gait_yaw_error_deadband_rad;
+      gait_mapping_parameters.yaw_gate
+          .yaw_error_kp_per_sec =
+          gait_yaw_kp_per_sec;
+      gait_mapping_parameters.yaw_gate
+          .maximum_yaw_rate_rad_per_sec =
+          gait_yaw_rate_limit_radps;
+      gait_mapping_parameters.maximum_yaw_step_rad =
+          gait_yaw_step_limit_rad;
+      gait_mapping_parameters.maximum_yaw_step_change_rad =
+          gait_yaw_step_slew_rad;
+      gait_mapping_parameters.maximum_cumulative_yaw_rad =
+          gait_yaw_total_limit_rad;
+    }
   }
   std::ostringstream metadata_stream;
   metadata_stream << std::setprecision(17)
@@ -2828,6 +2990,40 @@ int main(const int argc, const char* argv[]) {
                   << "\n"
                   << "gait_maximum_hand_displacement_m="
                   << gait_mapping_parameters.maximum_hand_displacement_m
+                  << "\n"
+                  << "gait_thresholded_yaw="
+                  << (enable_thresholded_yaw_gait_test ? 1 : 0)
+                  << "\n"
+                  << "gait_yaw_moment_enter_nm="
+                  << gait_mapping_parameters.yaw_gate
+                         .activation_moment_threshold_nm
+                  << "\n"
+                  << "gait_yaw_moment_exit_nm="
+                  << gait_mapping_parameters.yaw_gate
+                         .deactivation_moment_threshold_nm
+                  << "\n"
+                  << "gait_yaw_error_deadband_rad="
+                  << gait_mapping_parameters.yaw_gate
+                         .yaw_error_deadband_rad
+                  << "\n"
+                  << "gait_yaw_kp_per_sec="
+                  << gait_mapping_parameters.yaw_gate
+                         .yaw_error_kp_per_sec
+                  << "\n"
+                  << "gait_yaw_rate_limit_radps="
+                  << gait_mapping_parameters.yaw_gate
+                         .maximum_yaw_rate_rad_per_sec
+                  << "\n"
+                  << "gait_yaw_step_limit_rad="
+                  << gait_mapping_parameters.maximum_yaw_step_rad
+                  << "\n"
+                  << "gait_yaw_step_slew_rad="
+                  << gait_mapping_parameters
+                         .maximum_yaw_step_change_rad
+                  << "\n"
+                  << "gait_yaw_total_limit_rad="
+                  << gait_mapping_parameters
+                         .maximum_cumulative_yaw_rad
                   << "\n"
                   << "gait_starting_duration_msec="
                   << gait_mapping_parameters.starting_duration_msec
@@ -3438,13 +3634,13 @@ int main(const int argc, const char* argv[]) {
         << std::endl;
   } else if (enable_crg_guided_gait_test) {
     std::cout
-        << "Long straight CRG gait source enabled: "
+        << "Long CRG gait source enabled: "
         << "filtered pre-allocation hand translation, "
         << "deadband=" << gait_mapping_parameters.common_motion_deadband_m
         << " m, Kp=" << gait_mapping_parameters.common_motion_kp_per_sec
         << " 1/s, dwell="
         << gait_mapping_parameters.interaction_activation_dwell_msec
-        << " ms, rolling 3-step straight-only horizon, "
+        << " ms, rolling 3-step bounded horizon, "
         << "maximum executed steps="
         << gait_mapping_parameters.maximum_continuous_translation_steps
         << ", "
@@ -3460,6 +3656,25 @@ int main(const int argc, const char* argv[]) {
         << gait_mapping_parameters.double_support_duration_msec
         << " ms, stopping="
         << gait_mapping_parameters.stopping_duration_msec << " ms. "
+        << "Thresholded yaw="
+        << (enable_thresholded_yaw_gait_test ? "enabled" : "disabled");
+    if (enable_thresholded_yaw_gait_test) {
+      std::cout
+          << " (moment enter/exit="
+          << gait_mapping_parameters.yaw_gate
+                 .activation_moment_threshold_nm
+          << "/"
+          << gait_mapping_parameters.yaw_gate
+                 .deactivation_moment_threshold_nm
+          << " N*m, yaw-error deadband="
+          << gait_mapping_parameters.yaw_gate
+                 .yaw_error_deadband_rad
+          << " rad, total yaw <= "
+          << gait_mapping_parameters.maximum_cumulative_yaw_rad
+          << " rad)";
+    }
+    std::cout
+        << ". "
         << "CRG[k] is consumed by WalkingManager[k+1]; existing WBC "
         << "compliance/known-wrench interfaces are active without changing "
         << "the WBC solver."
@@ -4580,6 +4795,29 @@ int main(const int argc, const char* argv[]) {
 	                    mj_data_ptr->xpos[3 * right_wrist_body_id + 0],
 	                    mj_data_ptr->xpos[3 * right_wrist_body_id + 1],
 	                    mj_data_ptr->xpos[3 * right_wrist_body_id + 2]);
+	            if (enable_thresholded_yaw_gait_test) {
+	              const Eigen::Vector3d left_force_point(
+	                  left_force_point_world[0],
+	                  left_force_point_world[1],
+	                  left_force_point_world[2]);
+	              const Eigen::Vector3d right_force_point(
+	                  right_force_point_world[0],
+	                  right_force_point_world[1],
+	                  right_force_point_world[2]);
+	              const Eigen::Vector3d hand_midpoint =
+	                  0.5 * (
+	                      left_force_point +
+	                      right_force_point);
+	              const Eigen::Vector3d pair_moment =
+	                  (left_force_point - hand_midpoint)
+	                      .cross(left_force_gt) +
+	                  (right_force_point - hand_midpoint)
+	                      .cross(right_force_gt);
+	              gait_interaction_input.use_pair_yaw_moment =
+	                  true;
+	              gait_interaction_input.pair_yaw_moment_nm =
+	                  pair_moment.z();
+	            }
 	            walking_manager.setHandGaitInteractionInput(
 	                gait_interaction_input);
 		          } else if (!gait_source_ready) {

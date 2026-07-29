@@ -88,6 +88,7 @@ add_library(
   WalkingControllerLibrary STATIC
     ${CMAKE_CURRENT_SOURCE_DIR}/src/CollaborativeTransportForceProfile.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ComplianceReferenceGenerator.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/CooperativeYawGaitGate.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/DiscreteLIPDynamics.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/DoubleSupportConfiguration.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/FootstepPlanElement.cpp
@@ -234,9 +235,41 @@ target_link_libraries(validate_collaborative_transport_force_profile
   ${CASADI_LIBRARY}
 )
 
+add_executable(validate_cooperative_yaw_gait_gate
+  tools/validate_cooperative_yaw_gait_gate.cpp
+)
+target_include_directories(validate_cooperative_yaw_gait_gate
+  PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+target_link_libraries(validate_cooperative_yaw_gait_gate
+  WalkingControllerLibrary
+  ${CASADI_LIBRARY}
+)
+
+add_executable(validate_thresholded_yaw_gait_pipeline
+  tools/validate_thresholded_yaw_gait_pipeline.cpp
+)
+target_include_directories(validate_thresholded_yaw_gait_pipeline
+  PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+)
+target_link_libraries(validate_thresholded_yaw_gait_pipeline
+  WalkingControllerLibrary
+  ${CASADI_LIBRARY}
+)
+
 add_test(
   NAME validate_interaction_guided_footstep_adjuster
   COMMAND validate_interaction_guided_footstep_adjuster
+)
+add_test(
+  NAME validate_cooperative_yaw_gait_gate
+  COMMAND validate_cooperative_yaw_gait_gate
+)
+add_test(
+  NAME validate_thresholded_yaw_gait_pipeline
+  COMMAND validate_thresholded_yaw_gait_pipeline
 )
 add_test(
   NAME validate_crg_gait_pipeline

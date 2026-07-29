@@ -43,6 +43,13 @@ bool isFinitePose(const labrob::SE3& pose) {
   return pose.p.allFinite() && pose.R.allFinite();
 }
 
+bool isProperRotation(const Eigen::Matrix3d& rotation) {
+  return rotation.allFinite() &&
+         (rotation.transpose() * rotation)
+             .isApprox(Eigen::Matrix3d::Identity(), 1.0e-8) &&
+         std::abs(rotation.determinant() - 1.0) <= 1.0e-8;
+}
+
 }  // namespace
 
 namespace labrob {
@@ -56,6 +63,7 @@ InteractionGuidedFootstepAdjuster::InteractionGuidedFootstepAdjuster(
 }
 
 void InteractionGuidedFootstepAdjuster::reset() {
+  yaw_gate_.reset();
   prescribed_command_.setZero();
   hand_interaction_input_ = HandInteractionInput();
   command_source_ = CommandSource::NONE;
@@ -67,6 +75,8 @@ void InteractionGuidedFootstepAdjuster::reset() {
   restart_requires_command_release_ = false;
   last_replanned_phase_start_msec_ = -1;
   last_applied_step_length_m_ = 0.0;
+  last_applied_yaw_step_rad_ = 0.0;
+  cumulative_yaw_rad_ = 0.0;
   plan_revision_ = 0;
   completed_translation_steps_ = 0;
 }
@@ -75,6 +85,7 @@ void InteractionGuidedFootstepAdjuster::setParameters(
     const Parameters& parameters) {
   validateParameters(parameters);
   parameters_ = parameters;
+  yaw_gate_.setParameters(parameters_.yaw_gate);
   interaction_diagnostic_emitted_ = false;
   interaction_active_since_msec_ = -1;
   one_shot_plan_submitted_ = false;
@@ -83,6 +94,8 @@ void InteractionGuidedFootstepAdjuster::setParameters(
   restart_requires_command_release_ = false;
   last_replanned_phase_start_msec_ = -1;
   last_applied_step_length_m_ = 0.0;
+  last_applied_yaw_step_rad_ = 0.0;
+  cumulative_yaw_rad_ = 0.0;
   plan_revision_ = 0;
   completed_translation_steps_ = 0;
 }
@@ -110,6 +123,7 @@ void InteractionGuidedFootstepAdjuster::clearPrescribedPlanarCommand() {
   interaction_active_since_msec_ = -1;
   interaction_engaged_ = false;
   restart_requires_command_release_ = false;
+  yaw_gate_.reset();
 }
 
 const Eigen::Vector3d&
@@ -135,6 +149,7 @@ void InteractionGuidedFootstepAdjuster::setHandInteractionInput(
     if (!input.enabled) {
       restart_requires_command_release_ = false;
     }
+    yaw_gate_.reset();
   }
   command_source_ = CommandSource::HAND_INTERACTION;
 }
@@ -148,6 +163,7 @@ void InteractionGuidedFootstepAdjuster::clearHandInteractionInput() {
   interaction_active_since_msec_ = -1;
   interaction_engaged_ = false;
   restart_requires_command_release_ = false;
+  yaw_gate_.reset();
 }
 
 const InteractionGuidedFootstepAdjuster::HandInteractionInput&
@@ -242,6 +258,17 @@ InteractionGuidedFootstepAdjuster::update(
 
   const double applied_step_length = desiredStepLength(planar_command);
   result.desired_step_length_m = applied_step_length;
+  result.desired_yaw_step_rad = desiredYawStep(planar_command);
+  bool yaw_step_slew_limited = false;
+  bool yaw_cumulative_limit_reached = false;
+  const double applied_yaw_step = rateLimitedYawStep(
+      result.desired_yaw_step_rad,
+      yaw_step_slew_limited,
+      yaw_cumulative_limit_reached);
+  result.applied_yaw_step_rad = applied_yaw_step;
+  result.yaw_step_slew_limited = yaw_step_slew_limited;
+  result.yaw_cumulative_limit_reached =
+      yaw_cumulative_limit_reached;
 
   const double step_period_sec =
       0.001 * static_cast<double>(
@@ -256,15 +283,29 @@ InteractionGuidedFootstepAdjuster::update(
       walking_data.footstep_plan;
   const auto& planned_standing_feet =
       walking_data.footstep_plan.front().getFeetPlacement();
-  const auto tail = buildStraightPlanTail(
-      planned_standing_feet.getLeftFootConfiguration(),
-      planned_standing_feet.getRightFootConfiguration(),
-      parameters_.initial_support_foot,
-      applied_step_length,
-      parameters_.number_of_translation_steps,
-      true,
-      false,
-      true);
+  const bool turning =
+      parameters_.yaw_gate.enabled &&
+      std::abs(applied_yaw_step) > 1.0e-12;
+  const auto tail = turning
+      ? buildTurningPlanTail(
+            planned_standing_feet.getLeftFootConfiguration(),
+            planned_standing_feet.getRightFootConfiguration(),
+            parameters_.initial_support_foot,
+            applied_step_length,
+            applied_yaw_step,
+            parameters_.number_of_translation_steps,
+            true,
+            false,
+            true)
+      : buildStraightPlanTail(
+            planned_standing_feet.getLeftFootConfiguration(),
+            planned_standing_feet.getRightFootConfiguration(),
+            parameters_.initial_support_foot,
+            applied_step_length,
+            parameters_.number_of_translation_steps,
+            true,
+            false,
+            true);
   candidate.insert(candidate.end(), tail.begin(), tail.end());
 
   if (!candidatePlanIsValid(candidate, time_msec, walking_data.t0)) {
@@ -283,6 +324,7 @@ InteractionGuidedFootstepAdjuster::update(
   result.plan_size = walking_data.footstep_plan.size();
   result.plan_revision = plan_revision_;
   result.applied_step_length_m = applied_step_length;
+  last_applied_yaw_step_rad_ = applied_yaw_step;
   return result;
 }
 
@@ -293,7 +335,8 @@ InteractionGuidedFootstepAdjuster::updateContinuousStraightPlan(
     const SE3& measured_right_foot,
     const Eigen::Vector3d& planar_command,
     WalkingData& walking_data,
-    UpdateResult result) {
+      UpdateResult result) {
+  result.cumulative_yaw_rad = cumulative_yaw_rad_;
   const bool command_valid =
       !result.command_rejected &&
       commandIsFinite(planar_command) &&
@@ -386,6 +429,7 @@ InteractionGuidedFootstepAdjuster::updateContinuousStraightPlan(
     continuous_plan_active_ = false;
     last_replanned_phase_start_msec_ = -1;
     last_applied_step_length_m_ = 0.0;
+    last_applied_yaw_step_rad_ = 0.0;
     ++plan_revision_;
 
     result.plan_updated = true;
@@ -404,6 +448,7 @@ InteractionGuidedFootstepAdjuster::updateContinuousStraightPlan(
     continuous_plan_active_ = false;
     last_replanned_phase_start_msec_ = -1;
     last_applied_step_length_m_ = 0.0;
+    last_applied_yaw_step_rad_ = 0.0;
   }
 
   if (!continuous_plan_active_) {
@@ -425,6 +470,20 @@ InteractionGuidedFootstepAdjuster::updateContinuousStraightPlan(
     result.desired_step_length_m = desiredStepLength(planar_command);
     const double applied_step_length =
         rateLimitedStepLength(result.desired_step_length_m);
+    // A new bounded engagement defines a fresh cumulative-yaw origin.
+    cumulative_yaw_rad_ = 0.0;
+    result.cumulative_yaw_rad = 0.0;
+    result.desired_yaw_step_rad = desiredYawStep(planar_command);
+    bool yaw_step_slew_limited = false;
+    bool yaw_cumulative_limit_reached = false;
+    const double applied_yaw_step = rateLimitedYawStep(
+        result.desired_yaw_step_rad,
+        yaw_step_slew_limited,
+        yaw_cumulative_limit_reached);
+    result.applied_yaw_step_rad = applied_yaw_step;
+    result.yaw_step_slew_limited = yaw_step_slew_limited;
+    result.yaw_cumulative_limit_reached =
+        yaw_cumulative_limit_reached;
     const double step_period_sec =
         0.001 * static_cast<double>(
             parameters_.single_support_duration_msec +
@@ -438,17 +497,32 @@ InteractionGuidedFootstepAdjuster::updateContinuousStraightPlan(
         walking_data.footstep_plan;
     const auto& planned_standing_feet =
         walking_data.footstep_plan.front().getFeetPlacement();
-    const auto tail = buildStraightPlanTail(
-        planned_standing_feet.getLeftFootConfiguration(),
-        planned_standing_feet.getRightFootConfiguration(),
-        parameters_.initial_support_foot,
-        applied_step_length,
-        std::min(
-            parameters_.continuous_replanning_steps,
-            parameters_.maximum_continuous_translation_steps),
-        true,
-        false,
-        false);
+    const int initial_step_count = std::min(
+        parameters_.continuous_replanning_steps,
+        parameters_.maximum_continuous_translation_steps);
+    const bool turning =
+        parameters_.yaw_gate.enabled &&
+        std::abs(applied_yaw_step) > 1.0e-12;
+    const auto tail = turning
+        ? buildTurningPlanTail(
+              planned_standing_feet.getLeftFootConfiguration(),
+              planned_standing_feet.getRightFootConfiguration(),
+              parameters_.initial_support_foot,
+              applied_step_length,
+              applied_yaw_step,
+              initial_step_count,
+              true,
+              false,
+              false)
+        : buildStraightPlanTail(
+              planned_standing_feet.getLeftFootConfiguration(),
+              planned_standing_feet.getRightFootConfiguration(),
+              parameters_.initial_support_foot,
+              applied_step_length,
+              initial_step_count,
+              true,
+              false,
+              false);
     candidate.insert(candidate.end(), tail.begin(), tail.end());
     if (!candidatePlanIsValid(candidate, time_msec, walking_data.t0)) {
       result.command_rejected = true;
@@ -461,6 +535,7 @@ InteractionGuidedFootstepAdjuster::updateContinuousStraightPlan(
     continuous_plan_active_ = true;
     last_replanned_phase_start_msec_ = -1;
     last_applied_step_length_m_ = applied_step_length;
+    last_applied_yaw_step_rad_ = applied_yaw_step;
     completed_translation_steps_ = 0;
     ++plan_revision_;
 
@@ -480,6 +555,13 @@ InteractionGuidedFootstepAdjuster::updateContinuousStraightPlan(
 
   const bool entered_new_double_support =
       walking_data.t0 != last_replanned_phase_start_msec_;
+  if (entered_new_double_support) {
+    cumulative_yaw_rad_ = std::clamp(
+        cumulative_yaw_rad_ + last_applied_yaw_step_rad_,
+        -parameters_.maximum_cumulative_yaw_rad,
+        parameters_.maximum_cumulative_yaw_rad);
+    result.cumulative_yaw_rad = cumulative_yaw_rad_;
+  }
   if (!entered_new_double_support &&
       command_valid && command_active && interaction_engaged_) {
     return result;
@@ -501,11 +583,23 @@ InteractionGuidedFootstepAdjuster::updateContinuousStraightPlan(
       !translation_step_limit_reached;
 
   double applied_step_length = 0.0;
+  double applied_yaw_step = 0.0;
   int translation_step_count = 0;
   if (keep_walking) {
     result.desired_step_length_m = desiredStepLength(planar_command);
     applied_step_length =
         rateLimitedStepLength(result.desired_step_length_m);
+    result.desired_yaw_step_rad = desiredYawStep(planar_command);
+    bool yaw_step_slew_limited = false;
+    bool yaw_cumulative_limit_reached = false;
+    applied_yaw_step = rateLimitedYawStep(
+        result.desired_yaw_step_rad,
+        yaw_step_slew_limited,
+        yaw_cumulative_limit_reached);
+    result.applied_yaw_step_rad = applied_yaw_step;
+    result.yaw_step_slew_limited = yaw_step_slew_limited;
+    result.yaw_cumulative_limit_reached =
+        yaw_cumulative_limit_reached;
     translation_step_count = std::min(
         parameters_.continuous_replanning_steps,
         parameters_.maximum_continuous_translation_steps -
@@ -515,15 +609,29 @@ InteractionGuidedFootstepAdjuster::updateContinuousStraightPlan(
   std::deque<FootstepPlanElement> candidate;
   candidate.push_back(current_phase);
   if (keep_walking) {
-    const auto tail = buildStraightPlanTail(
-        current_feet.getLeftFootConfiguration(),
-        current_feet.getRightFootConfiguration(),
-        next_support_foot,
-        applied_step_length,
-        translation_step_count,
-        false,
-        true,
-        false);
+    const bool turning =
+        parameters_.yaw_gate.enabled &&
+        std::abs(applied_yaw_step) > 1.0e-12;
+    const auto tail = turning
+        ? buildTurningPlanTail(
+              current_feet.getLeftFootConfiguration(),
+              current_feet.getRightFootConfiguration(),
+              next_support_foot,
+              applied_step_length,
+              applied_yaw_step,
+              translation_step_count,
+              false,
+              true,
+              false)
+        : buildStraightPlanTail(
+              current_feet.getLeftFootConfiguration(),
+              current_feet.getRightFootConfiguration(),
+              next_support_foot,
+              applied_step_length,
+              translation_step_count,
+              false,
+              true,
+              false);
     candidate.insert(candidate.end(), tail.begin(), tail.end());
   } else {
     // Every executed straight step is at most 10 mm. Stopping directly from
@@ -553,6 +661,8 @@ InteractionGuidedFootstepAdjuster::updateContinuousStraightPlan(
   walking_data.footstep_plan.swap(candidate);
   last_replanned_phase_start_msec_ = walking_data.t0;
   last_applied_step_length_m_ = applied_step_length;
+  last_applied_yaw_step_rad_ =
+      keep_walking ? applied_yaw_step : 0.0;
   completed_translation_steps_ = completed_translation_steps;
   if (!keep_walking) {
     // The committed stop tail now owns the remaining transition to Standing.
@@ -578,6 +688,8 @@ InteractionGuidedFootstepAdjuster::updateContinuousStraightPlan(
       completed_translation_steps_;
   result.interaction_engaged = interaction_engaged_;
   result.applied_step_length_m = applied_step_length;
+  result.applied_yaw_step_rad = applied_yaw_step;
+  result.cumulative_yaw_rad = cumulative_yaw_rad_;
   return result;
 }
 
@@ -609,12 +721,70 @@ double InteractionGuidedFootstepAdjuster::rateLimitedStepLength(
       upper_bound);
 }
 
+double InteractionGuidedFootstepAdjuster::desiredYawStep(
+    const Eigen::Vector3d& planar_command) const {
+  if (!parameters_.yaw_gate.enabled) {
+    return 0.0;
+  }
+  const double step_period_sec =
+      0.001 * static_cast<double>(
+          parameters_.single_support_duration_msec +
+          parameters_.double_support_duration_msec);
+  return std::clamp(
+      planar_command.z() * step_period_sec,
+      -parameters_.maximum_yaw_step_rad,
+      parameters_.maximum_yaw_step_rad);
+}
+
+double InteractionGuidedFootstepAdjuster::rateLimitedYawStep(
+    double desired_yaw_step_rad,
+    bool& slew_limited,
+    bool& cumulative_limit_reached) const {
+  slew_limited = false;
+  cumulative_limit_reached = false;
+  if (!parameters_.yaw_gate.enabled) {
+    return 0.0;
+  }
+
+  const double slew_lower =
+      last_applied_yaw_step_rad_ -
+      parameters_.maximum_yaw_step_change_rad;
+  const double slew_upper =
+      last_applied_yaw_step_rad_ +
+      parameters_.maximum_yaw_step_change_rad;
+  double applied = std::clamp(
+      desired_yaw_step_rad,
+      slew_lower,
+      slew_upper);
+  slew_limited =
+      std::abs(applied - desired_yaw_step_rad) > 1.0e-12;
+
+  const double cumulative_lower =
+      -parameters_.maximum_cumulative_yaw_rad -
+      cumulative_yaw_rad_;
+  const double cumulative_upper =
+      parameters_.maximum_cumulative_yaw_rad -
+      cumulative_yaw_rad_;
+  const double cumulative_limited =
+      std::clamp(applied, cumulative_lower, cumulative_upper);
+  cumulative_limit_reached =
+      std::abs(cumulative_limited - applied) > 1.0e-12 ||
+      std::abs(cumulative_yaw_rad_) >=
+          parameters_.maximum_cumulative_yaw_rad - 1.0e-12;
+  return cumulative_limited;
+}
+
 Foot InteractionGuidedFootstepAdjuster::oppositeFoot(Foot foot) {
   return foot == Foot::LEFT ? Foot::RIGHT : Foot::LEFT;
 }
 
 void InteractionGuidedFootstepAdjuster::validateParameters(
     const Parameters& parameters) const {
+  // Reuse the independent gate's validation before mutating this object's
+  // parameter state.
+  const CooperativeYawGaitGate validated_yaw_gate(
+      parameters.yaw_gate);
+  (void)validated_yaw_gate;
   if (parameters.number_of_translation_steps != 1) {
     throw std::invalid_argument(
         "the fallback plan supports exactly one translation step");
@@ -682,6 +852,20 @@ void InteractionGuidedFootstepAdjuster::validateParameters(
           parameters.common_motion_deadband_m ||
       !std::isfinite(parameters.nominal_hand_separation_m) ||
       parameters.nominal_hand_separation_m <= 0.0 ||
+      !std::isfinite(parameters.minimum_yaw_hand_separation_m) ||
+      parameters.minimum_yaw_hand_separation_m < 0.10 ||
+      parameters.minimum_yaw_hand_separation_m > 1.0 ||
+      !std::isfinite(parameters.maximum_yaw_step_rad) ||
+      parameters.maximum_yaw_step_rad <= 0.0 ||
+      parameters.maximum_yaw_step_rad > 0.008 ||
+      !std::isfinite(parameters.maximum_yaw_step_change_rad) ||
+      parameters.maximum_yaw_step_change_rad <= 0.0 ||
+      parameters.maximum_yaw_step_change_rad >
+          parameters.maximum_yaw_step_rad ||
+      !std::isfinite(parameters.maximum_cumulative_yaw_rad) ||
+      parameters.maximum_cumulative_yaw_rad <
+          parameters.maximum_yaw_step_rad ||
+      parameters.maximum_cumulative_yaw_rad > 0.035 ||
       parameters.interaction_activation_dwell_msec < 250) {
     throw std::invalid_argument(
         "phase-1 gait and interaction limits are invalid");
@@ -696,10 +880,16 @@ bool InteractionGuidedFootstepAdjuster::commandIsFinite(
 bool InteractionGuidedFootstepAdjuster::commandIsSupported(
     const Eigen::Vector3d& command) const {
   constexpr double unsupported_component_tolerance = 1.0e-12;
+  const bool yaw_supported =
+      parameters_.yaw_gate.enabled
+          ? std::abs(command.z()) <=
+                parameters_.yaw_gate.maximum_yaw_rate_rad_per_sec +
+                    unsupported_component_tolerance
+          : std::abs(command.z()) <=
+                unsupported_component_tolerance;
   return std::abs(command.y()) <=
              unsupported_component_tolerance &&
-         std::abs(command.z()) <=
-             unsupported_component_tolerance &&
+         yaw_supported &&
          command.x() >= -unsupported_component_tolerance &&
          command.x() <= parameters_.maximum_forward_velocity_mps;
 }
@@ -716,6 +906,13 @@ bool InteractionGuidedFootstepAdjuster::handInteractionInputIsValid() const {
     return false;
   }
 
+  if (parameters_.yaw_gate.enabled &&
+      (!hand_interaction_input_.use_pair_yaw_moment ||
+       !std::isfinite(
+           hand_interaction_input_.pair_yaw_moment_nm))) {
+    return false;
+  }
+
   if (hand_interaction_input_.use_explicit_hand_positions) {
     if (!hand_interaction_input_.left_hand_position_world_m.allFinite() ||
         !hand_interaction_input_.right_hand_position_world_m.allFinite()) {
@@ -725,7 +922,12 @@ bool InteractionGuidedFootstepAdjuster::handInteractionInputIsValid() const {
         (hand_interaction_input_.left_hand_position_world_m -
          hand_interaction_input_.right_hand_position_world_m)
             .head<2>();
-    if (planar_hand_baseline.squaredNorm() <= 1.0e-8) {
+    const double minimum_planar_separation =
+        parameters_.yaw_gate.enabled
+            ? parameters_.minimum_yaw_hand_separation_m
+            : 1.0e-4;
+    if (planar_hand_baseline.norm() <
+        minimum_planar_separation) {
       return false;
     }
   }
@@ -760,13 +962,37 @@ InteractionGuidedFootstepAdjuster::resolvePlanarCommand(
     interaction_diagnostic_emitted_ = true;
   }
 
+  const auto update_yaw_gate =
+      [this, &result](bool valid) {
+        CooperativeYawGaitGate::Input gate_input;
+        gate_input.valid =
+            valid &&
+            hand_interaction_input_.use_pair_yaw_moment;
+        gate_input.pair_yaw_moment_nm =
+            hand_interaction_input_.pair_yaw_moment_nm;
+        gate_input.cooperative_yaw_error_rad =
+            result.cooperative_yaw_error_rad;
+        const auto gate_output = yaw_gate_.update(gate_input);
+        result.pair_yaw_moment_nm =
+            std::isfinite(gate_input.pair_yaw_moment_nm)
+                ? gate_input.pair_yaw_moment_nm
+                : 0.0;
+        result.yaw_gate_input_valid = gate_output.input_valid;
+        result.yaw_gate_active = gate_output.active;
+        result.yaw_gate_activated = gate_output.activated;
+        result.yaw_gate_deactivated = gate_output.deactivated;
+        return gate_output.commanded_wz_rad_per_sec;
+      };
+
   if (!hand_interaction_input_.enabled) {
+    (void)update_yaw_gate(false);
     return Eigen::Vector3d::Zero();
   }
   if (!handInteractionInputIsValid() ||
       !isFinitePose(measured_left_foot) ||
       !isFinitePose(measured_right_foot)) {
     result.command_rejected = true;
+    (void)update_yaw_gate(false);
     return Eigen::Vector3d::Zero();
   }
 
@@ -827,6 +1053,12 @@ InteractionGuidedFootstepAdjuster::resolvePlanarCommand(
       parameters_.common_motion_kp_per_sec * forward_error,
       -parameters_.maximum_forward_velocity_mps,
       parameters_.maximum_forward_velocity_mps);
+  const double gated_yaw_rate = update_yaw_gate(true);
+  // No in-place turning: thresholded yaw is subordinate to a valid forward
+  // cooperative walking command.
+  if (command.x() > parameters_.command_deadband_mps) {
+    command.z() = gated_yaw_rate;
+  }
   return command;
 }
 
@@ -999,6 +1231,231 @@ InteractionGuidedFootstepAdjuster::buildStraightPlanTail(
   return tail;
 }
 
+std::deque<FootstepPlanElement>
+InteractionGuidedFootstepAdjuster::buildTurningPlanTail(
+    const SE3& left_foot,
+    const SE3& right_foot,
+    Foot first_support_foot,
+    double step_length_m,
+    double yaw_step_rad,
+    int translation_step_count,
+    bool include_starting,
+    bool align_center_to_support_station,
+    bool include_closing_step) const {
+  if (std::abs(yaw_step_rad) <= 1.0e-12) {
+    return buildStraightPlanTail(
+        left_foot,
+        right_foot,
+        first_support_foot,
+        step_length_m,
+        translation_step_count,
+        include_starting,
+        align_center_to_support_station,
+        include_closing_step);
+  }
+
+  std::deque<FootstepPlanElement> tail;
+  const double initial_heading_yaw =
+      averageFootYaw(left_foot, right_foot);
+  const Eigen::Vector3d initial_forward_axis(
+      std::cos(initial_heading_yaw),
+      std::sin(initial_heading_yaw),
+      0.0);
+  const Eigen::Vector3d initial_lateral_axis(
+      -std::sin(initial_heading_yaw),
+      std::cos(initial_heading_yaw),
+      0.0);
+  const double signed_measured_step_width =
+      (left_foot.p - right_foot.p).dot(
+          initial_lateral_axis);
+  const double step_width = std::clamp(
+      std::abs(signed_measured_step_width),
+      parameters_.minimum_step_width_m,
+      parameters_.maximum_step_width_m);
+  const double left_side_sign =
+      signed_measured_step_width >= 0.0 ? 1.0 : -1.0;
+
+  SE3 planned_left = left_foot;
+  SE3 planned_right = right_foot;
+  Eigen::Vector3d gait_station =
+      0.5 * (left_foot.p + right_foot.p);
+  gait_station.z() =
+      0.5 * (left_foot.p.z() + right_foot.p.z());
+  if (align_center_to_support_station) {
+    const SE3& support_pose =
+        first_support_foot == Foot::LEFT
+            ? left_foot
+            : right_foot;
+    gait_station +=
+        (support_pose.p - gait_station).dot(
+            initial_forward_axis) *
+        initial_forward_axis;
+  }
+
+  if (include_starting) {
+    tail.emplace_back(
+        DoubleSupportConfiguration(
+            planned_left,
+            planned_right,
+            first_support_foot),
+        0.0,
+        parameters_.starting_duration_msec,
+        WalkingState::Starting);
+  }
+
+  Foot support_foot = first_support_foot;
+  if (translation_step_count > 0) {
+    tail.emplace_back(
+        DoubleSupportConfiguration(
+            planned_left,
+            planned_right,
+            support_foot),
+        parameters_.swing_foot_height_m,
+        parameters_.single_support_duration_msec,
+        WalkingState::SingleSupport);
+  }
+
+  const auto setPoseYaw =
+      [](SE3& pose, double target_yaw) {
+        const double current_yaw =
+            yawFromRotation(pose.R);
+        pose.R =
+            yawRotation(
+                wrapAngle(target_yaw - current_yaw)) *
+            pose.R;
+      };
+
+  for (int step = 0;
+       step < translation_step_count;
+       ++step) {
+    const double current_heading =
+        averageFootYaw(planned_left, planned_right);
+    const double next_heading =
+        current_heading + yaw_step_rad;
+    const double travel_heading =
+        current_heading + 0.5 * yaw_step_rad;
+    const Eigen::Vector3d travel_axis(
+        std::cos(travel_heading),
+        std::sin(travel_heading),
+        0.0);
+    const Eigen::Vector3d next_lateral_axis(
+        -std::sin(next_heading),
+        std::cos(next_heading),
+        0.0);
+    gait_station += step_length_m * travel_axis;
+
+    if (support_foot == Foot::RIGHT) {
+      const double support_yaw =
+          yawFromRotation(planned_right.R);
+      planned_left.p =
+          gait_station +
+          0.5 * left_side_sign * step_width *
+              next_lateral_axis;
+      planned_left.p.z() = left_foot.p.z();
+      setPoseYaw(
+          planned_left,
+          2.0 * next_heading - support_yaw);
+    } else {
+      const double support_yaw =
+          yawFromRotation(planned_left.R);
+      planned_right.p =
+          gait_station -
+          0.5 * left_side_sign * step_width *
+              next_lateral_axis;
+      planned_right.p.z() = right_foot.p.z();
+      setPoseYaw(
+          planned_right,
+          2.0 * next_heading - support_yaw);
+    }
+
+    tail.emplace_back(
+        DoubleSupportConfiguration(
+            planned_left,
+            planned_right,
+            support_foot),
+        0.0,
+        parameters_.double_support_duration_msec,
+        WalkingState::DoubleSupport);
+
+    support_foot = oppositeFoot(support_foot);
+    if (step + 1 < translation_step_count) {
+      tail.emplace_back(
+          DoubleSupportConfiguration(
+              planned_left,
+              planned_right,
+              support_foot),
+          parameters_.swing_foot_height_m,
+          parameters_.single_support_duration_msec,
+          WalkingState::SingleSupport);
+    }
+  }
+
+  if (include_closing_step) {
+    tail.emplace_back(
+        DoubleSupportConfiguration(
+            planned_left,
+            planned_right,
+            support_foot),
+        parameters_.swing_foot_height_m,
+        parameters_.single_support_duration_msec,
+        WalkingState::SingleSupport);
+
+    const double closing_heading =
+        averageFootYaw(planned_left, planned_right);
+    const Eigen::Vector3d closing_lateral_axis(
+        -std::sin(closing_heading),
+        std::cos(closing_heading),
+        0.0);
+    if (support_foot == Foot::RIGHT) {
+      planned_left.p =
+          gait_station +
+          0.5 * left_side_sign * step_width *
+              closing_lateral_axis;
+      planned_left.p.z() = left_foot.p.z();
+      setPoseYaw(
+          planned_left,
+          yawFromRotation(planned_right.R));
+    } else {
+      planned_right.p =
+          gait_station -
+          0.5 * left_side_sign * step_width *
+              closing_lateral_axis;
+      planned_right.p.z() = right_foot.p.z();
+      setPoseYaw(
+          planned_right,
+          yawFromRotation(planned_left.R));
+    }
+
+    tail.emplace_back(
+        DoubleSupportConfiguration(
+            planned_left,
+            planned_right,
+            support_foot),
+        0.0,
+        parameters_.double_support_duration_msec,
+        WalkingState::DoubleSupport);
+    support_foot = oppositeFoot(support_foot);
+  }
+
+  tail.emplace_back(
+      DoubleSupportConfiguration(
+          planned_left,
+          planned_right,
+          support_foot),
+      0.0,
+      parameters_.stopping_duration_msec,
+      WalkingState::Stopping);
+  tail.emplace_back(
+      DoubleSupportConfiguration(
+          planned_left,
+          planned_right,
+          support_foot),
+      0.0,
+      parameters_.terminal_standing_duration_msec,
+      WalkingState::Standing);
+  return tail;
+}
+
 bool InteractionGuidedFootstepAdjuster::candidatePlanIsValid(
     const std::deque<FootstepPlanElement>& candidate,
     int64_t time_msec,
@@ -1015,6 +1472,18 @@ bool InteractionGuidedFootstepAdjuster::candidatePlanIsValid(
     return false;
   }
 
+  const auto& initial_candidate_feet =
+      candidate.front().getFeetPlacement();
+  const double initial_relative_foot_yaw =
+      wrapAngle(
+          yawFromRotation(
+              initial_candidate_feet
+                  .getLeftFootConfiguration()
+                  .R) -
+          yawFromRotation(
+              initial_candidate_feet
+                  .getRightFootConfiguration()
+                  .R));
   int preview_samples = 0;
   for (std::size_t index = 0; index < candidate.size(); ++index) {
     const auto& element = candidate[index];
@@ -1023,11 +1492,45 @@ bool InteractionGuidedFootstepAdjuster::candidatePlanIsValid(
         duration % parameters_.mpc_timestep_msec != 0) {
       return false;
     }
-    if (!isFinitePose(
-            element.getFeetPlacement().getLeftFootConfiguration()) ||
-        !isFinitePose(
-            element.getFeetPlacement().getRightFootConfiguration())) {
+    const auto& left_pose =
+        element.getFeetPlacement().getLeftFootConfiguration();
+    const auto& right_pose =
+        element.getFeetPlacement().getRightFootConfiguration();
+    if (!isFinitePose(left_pose) ||
+        !isFinitePose(right_pose) ||
+        !isProperRotation(left_pose.R) ||
+        !isProperRotation(right_pose.R)) {
       return false;
+    }
+    if (parameters_.yaw_gate.enabled) {
+      const double heading_yaw =
+          averageFootYaw(left_pose, right_pose);
+      const Eigen::Vector3d lateral_axis(
+          -std::sin(heading_yaw),
+          std::cos(heading_yaw),
+          0.0);
+      const double stance_width =
+          std::abs(
+              (left_pose.p - right_pose.p).dot(
+                  lateral_axis));
+      const double relative_foot_yaw =
+          wrapAngle(
+              yawFromRotation(left_pose.R) -
+              yawFromRotation(right_pose.R));
+      const double added_relative_foot_yaw =
+          std::abs(
+              wrapAngle(
+                  relative_foot_yaw -
+                  initial_relative_foot_yaw));
+      if (stance_width <
+              0.5 * parameters_.minimum_step_width_m ||
+          stance_width >
+              1.25 * parameters_.maximum_step_width_m ||
+          added_relative_foot_yaw >
+              2.0 * parameters_.maximum_yaw_step_rad +
+                  1.0e-8) {
+        return false;
+      }
     }
 
     int samples = static_cast<int>(

@@ -1457,6 +1457,10 @@ WalkingManager::update(
                        .differential_displacement_gait_m.transpose()
                 << "], yaw_error_rad="
                 << gait_adjustment_result.cooperative_yaw_error_rad
+                << ", pair_yaw_moment_nm="
+                << gait_adjustment_result.pair_yaw_moment_nm
+                << ", yaw_gate="
+                << (gait_adjustment_result.yaw_gate_active ? 1 : 0)
                 << ", generated_command=["
                 << gait_adjustment_result
                        .generated_planar_command.transpose()
@@ -1485,14 +1489,16 @@ WalkingManager::update(
         }
         if (gait_adjustment_result.plan_submitted) {
             std::cout
-                << "Interaction-guided gait: submitted straight plan with "
+                << "Interaction-guided gait: submitted bounded plan with "
                 << gait_adjustment_result.plan_size
                 << " phases and step length "
                 << gait_adjustment_result.applied_step_length_m
-                << " m." << std::endl;
+                << " m, yaw step "
+                << gait_adjustment_result.applied_yaw_step_rad
+                << " rad." << std::endl;
         } else if (gait_adjustment_result.plan_replanned) {
             std::cout
-                << "Interaction-guided gait: replanned future straight tail "
+                << "Interaction-guided gait: replanned future bounded tail "
                 << "at DoubleSupport, revision="
                 << gait_adjustment_result.plan_revision
                 << ", step_length="
@@ -1993,7 +1999,11 @@ void WalkingManager::saveLogs() {
         << "plan_size desired_step_length step_length "
         << "common_x common_y common_z "
         << "differential_x differential_y differential_z "
-        << "yaw_error command_vx command_vy command_wz\n";
+        << "yaw_error command_vx command_vy command_wz "
+        << "pair_yaw_moment yaw_gate_input_valid "
+        << "yaw_gate_active yaw_gate_activated yaw_gate_deactivated "
+        << "desired_yaw_step applied_yaw_step cumulative_yaw "
+        << "yaw_step_slew_limited yaw_cumulative_limit\n";
     for (const auto& sample : interaction_gait_log_) {
         const auto& result = sample.result;
         interaction_gait_file
@@ -2016,7 +2026,18 @@ void WalkingManager::saveLogs() {
             << result.common_displacement_gait_m.transpose() << " "
             << result.differential_displacement_gait_m.transpose() << " "
             << result.cooperative_yaw_error_rad << " "
-            << result.generated_planar_command.transpose() << "\n";
+            << result.generated_planar_command.transpose() << " "
+            << result.pair_yaw_moment_nm << " "
+            << (result.yaw_gate_input_valid ? 1 : 0) << " "
+            << (result.yaw_gate_active ? 1 : 0) << " "
+            << (result.yaw_gate_activated ? 1 : 0) << " "
+            << (result.yaw_gate_deactivated ? 1 : 0) << " "
+            << result.desired_yaw_step_rad << " "
+            << result.applied_yaw_step_rad << " "
+            << result.cumulative_yaw_rad << " "
+            << (result.yaw_step_slew_limited ? 1 : 0) << " "
+            << (result.yaw_cumulative_limit_reached ? 1 : 0)
+            << "\n";
     }
 
     std::ofstream interaction_gait_progress_file(
@@ -2028,6 +2049,8 @@ void WalkingManager::saveLogs() {
         << "actual_right_x actual_right_y actual_right_z "
         << "plan_left_x plan_left_y plan_left_z "
         << "plan_right_x plan_right_y plan_right_z "
+        << "actual_left_yaw actual_right_yaw actual_mean_yaw "
+        << "plan_left_yaw plan_right_yaw plan_mean_yaw "
         << "sim_base_forward_m sim_com_forward_m "
         << "sim_base_x sim_base_y sim_base_z "
         << "sim_com_x sim_com_y sim_com_z\n";
@@ -2066,6 +2089,19 @@ void WalkingManager::saveLogs() {
                 return initial_forward.dot(
                     (position - initial_position).head<2>());
             };
+        const auto poseYaw =
+            [](const SE3& pose) {
+                return std::atan2(
+                    pose.rotation()(1, 0),
+                    pose.rotation()(0, 0));
+            };
+        const auto meanYaw =
+            [](double left_yaw, double right_yaw) {
+                const double difference = std::atan2(
+                    std::sin(right_yaw - left_yaw),
+                    std::cos(right_yaw - left_yaw));
+                return left_yaw + 0.5 * difference;
+            };
 
         for (const auto& sample : interaction_gait_log_) {
             const Eigen::Vector3d actual_foot_midpoint =
@@ -2076,6 +2112,14 @@ void WalkingManager::saveLogs() {
                 0.5 * (
                     sample.planned_left_foot.translation() +
                     sample.planned_right_foot.translation());
+            const double actual_left_yaw =
+                poseYaw(sample.actual_left_foot);
+            const double actual_right_yaw =
+                poseYaw(sample.actual_right_foot);
+            const double plan_left_yaw =
+                poseYaw(sample.planned_left_foot);
+            const double plan_right_yaw =
+                poseYaw(sample.planned_right_foot);
             interaction_gait_progress_file
                 << sample.time_msec << " "
                 << sample.walking_state << " "
@@ -2091,6 +2135,12 @@ void WalkingManager::saveLogs() {
                 << sample.actual_right_foot.translation().transpose() << " "
                 << sample.planned_left_foot.translation().transpose() << " "
                 << sample.planned_right_foot.translation().transpose() << " "
+                << actual_left_yaw << " "
+                << actual_right_yaw << " "
+                << meanYaw(actual_left_yaw, actual_right_yaw) << " "
+                << plan_left_yaw << " "
+                << plan_right_yaw << " "
+                << meanYaw(plan_left_yaw, plan_right_yaw) << " "
                 << forwardDisplacement(
                        sample.sim_base_position,
                        initial_sample.sim_base_position)

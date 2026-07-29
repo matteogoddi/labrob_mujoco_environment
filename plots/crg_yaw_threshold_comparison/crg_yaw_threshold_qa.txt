@@ -1,0 +1,24 @@
+CRG yaw-threshold comparison QA
+low_source=/tmp/crg_yaw_threshold_low
+high_source=/tmp/crg_yaw_threshold_high
+
+PASS matched_configuration: all CRG/gait/WBC/timing metadata match
+PASS rho_half: rho is exactly 0.5 in both runs
+PASS matched_common_force: max common-force trace error=8.882e-16 N
+PASS low_below_threshold: low peak=0.175857 < enter=0.300000 N·m
+PASS low_yaw_locked: low gate, wz, and planned yaw remain exactly zero
+PASS high_above_threshold: high mean=0.350886 > enter=0.300000 N·m
+PASS high_hysteresis_single_transition: high run has one activation and one unload deactivation
+PASS physical_moment_reconstruction: logged gate moment independently reconstructs from force geometry
+PASS eight_step_contract: both runs complete exactly eight steps with no command rejection
+PASS high_bounded_rotation: high planned=1.4697°, actual=1.4595°
+PASS crg_qp_solved: CRG allocation QP solved for every sample
+PASS wbc_quality: WBC nonzero status <5% and equality residual <1e-9
+PASS stable_base_height: minimum base z low/high=0.7100/0.7099 m
+PASS crg_yaw_relief: high-run absolute CRG yaw offset relief=5.82%
+PASS gait_takes_rotational_share: late high-run gait share=94.78%
+
+Interpretation:
+Below threshold, rho=0.5 CRG arm/torso compliance remains active while executable gait yaw is exactly locked.
+Above threshold, gait yaw becomes persistent; the absolute CRG torso-yaw offset eases modestly and its relative share of the combined rotational response falls sharply.
+The residual arm translation does not vanish because the unequal external hand forces remain applied; this figure does not claim otherwise.
