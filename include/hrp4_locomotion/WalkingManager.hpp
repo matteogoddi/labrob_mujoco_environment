@@ -19,6 +19,7 @@
 #include <hrp4_locomotion/utils.hpp>
 #include <hrp4_locomotion/WholeBodyController.hpp>
 #include <hrp4_locomotion/ResidualEstimator.hpp>
+#include <hrp4_locomotion/WristAdmittanceState.hpp>
 
 #include <labrob_qpsolvers/qpsolvers.hpp>
 
@@ -62,6 +63,17 @@ class WalkingManager {
       const Eigen::Matrix<double, 6, 1>& left_arm_acceleration,
       const Eigen::Matrix<double, 6, 1>& right_arm_acceleration);
   void clearHandComplianceReferences();
+  void setMeasuredWristAdmittanceReferences(
+      const Eigen::Vector3d& left_position_world,
+      const Eigen::Vector3d& right_position_world,
+      const Eigen::Vector3d& left_acceleration_world,
+      const Eigen::Vector3d& right_acceleration_world);
+  const NominalBodyMotion& getNominalBodyMotion() const {
+    return nominal_body_motion_;
+  }
+  int getWBCSolverStatus() const {
+    return whole_body_controller_ptr_ ? whole_body_controller_ptr_->getSolverStatus() : -1;
+  }
   void setInteractionWrenches(
       const Eigen::Matrix<double, 6, 1>& left_wrench,
       const Eigen::Matrix<double, 6, 1>& right_wrench);
@@ -170,6 +182,8 @@ private:
   Eigen::Vector3d torso_compliance_angular_velocity_ = Eigen::Vector3d::Zero();
   Eigen::Vector3d torso_compliance_angular_acceleration_ = Eigen::Vector3d::Zero();
   bool use_hand_compliance_reference_ = false;
+  bool use_measured_wrist_admittance_ = false;
+  NominalBodyMotion nominal_body_motion_;
   Eigen::Matrix<double, 6, 1> left_arm_compliance_offset_ =
       Eigen::Matrix<double, 6, 1>::Zero();
   Eigen::Matrix<double, 6, 1> right_arm_compliance_offset_ =

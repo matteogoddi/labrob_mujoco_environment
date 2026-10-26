@@ -211,6 +211,21 @@ target_link_libraries(validate_crg_gait_pipeline
   ${CASADI_LIBRARY}
 )
 
+add_executable(validate_measured_wrist_admittance
+  tools/validate_measured_wrist_admittance.cpp
+)
+if(CASADI_NEEDS_OLD_ABI)
+  set_source_files_properties(
+    ${CMAKE_CURRENT_SOURCE_DIR}/tools/validate_measured_wrist_admittance.cpp
+    PROPERTIES COMPILE_DEFINITIONS _GLIBCXX_USE_CXX11_ABI=0
+  )
+endif()
+target_link_libraries(validate_measured_wrist_admittance
+  WalkingControllerLibrary ${CASADI_LIBRARY}
+)
+add_executable(validate_measured_wrist_wbc tools/validate_measured_wrist_wbc.cpp)
+target_link_libraries(validate_measured_wrist_wbc WalkingControllerLibrary)
+
 add_executable(validate_crg_online_gait_pipeline
   tools/validate_crg_online_gait_pipeline.cpp
 )
@@ -279,6 +294,11 @@ add_test(
   NAME validate_crg_online_gait_pipeline
   COMMAND validate_crg_online_gait_pipeline
 )
+add_test(
+  NAME validate_measured_wrist_admittance
+  COMMAND validate_measured_wrist_admittance
+)
+add_test(NAME validate_measured_wrist_wbc COMMAND validate_measured_wrist_wbc)
 add_test(
   NAME validate_collaborative_transport_force_profile
   COMMAND validate_collaborative_transport_force_profile

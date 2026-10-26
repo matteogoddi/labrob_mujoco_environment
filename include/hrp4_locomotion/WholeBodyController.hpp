@@ -43,6 +43,9 @@ struct WholeBodyControllerParams {
 
   double weight_q_ddot;
   double weight_com;
+  // Full wrist tasks share floating-base/leg DOFs with balance. Give CoM
+  // tracking greater weight in measured mode (legacy arm-only mode unchanged).
+  double measured_wrist_com_weight_scale = 100.0;
   double weight_lsole;
   double weight_rsole;
   double weight_torso;

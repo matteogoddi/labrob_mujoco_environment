@@ -178,6 +178,8 @@ std::vector<ComplianceMatrix6x3d> compliance_torso_Ab_left_log;
 std::vector<ComplianceMatrix6x3d> compliance_torso_Ab_right_log;
 std::vector<int> compliance_torso_Ab_valid_log;
 std::string compliance_test_metadata;
+// time, then per wrist: actual p/v, nominal p/v/a, commanded world acceleration.
+std::vector<Eigen::Matrix<double, 37, 1>> measured_wrist_admittance_log;
 
 std::vector<std::pair<std::string, int>> getValidJointNameIndexPairs();
 int getControlledJointIndex(const std::string& joint_name);
@@ -202,7 +204,9 @@ bool computeTorsoToWristMaps(
     const pinocchio::Model& robot_model,
     const labrob::RobotState& robot_state,
     ComplianceMatrix6x3d& Ab_left,
-    ComplianceMatrix6x3d& Ab_right) {
+    ComplianceMatrix6x3d& Ab_right,
+    labrob::WristMotion* left_wrist = nullptr,
+    labrob::WristMotion* right_wrist = nullptr) {
   const pinocchio::FrameIndex torso_frame_id =
       robot_model.existFrame("torso_link")
           ? robot_model.getFrameId("torso_link")
@@ -227,8 +231,28 @@ bool computeTorsoToWristMaps(
   pinocchio::Data robot_data(robot_model);
   const Eigen::VectorXd q =
       labrob::robot_state_to_pinocchio_joint_configuration(robot_model, robot_state);
+  const Eigen::VectorXd qdot =
+      labrob::robot_state_to_pinocchio_joint_velocity(robot_model, robot_state);
+  if (!q.allFinite() || !qdot.allFinite()) {
+    return false;
+  }
 
+  pinocchio::computeJointJacobians(robot_model, robot_data, q);
   pinocchio::framesForwardKinematics(robot_model, robot_data, q);
+
+  const auto read_wrist = [&](pinocchio::FrameIndex id, labrob::WristMotion* state) {
+    if (!state) return true;
+    Eigen::MatrixXd J = Eigen::MatrixXd::Zero(6, robot_model.nv);
+    pinocchio::getFrameJacobian(robot_model, robot_data, id,
+        pinocchio::ReferenceFrame::LOCAL_WORLD_ALIGNED, J);
+    state->position = robot_data.oMf[id].translation();
+    state->velocity = (J * qdot).head<3>();
+    return state->allFinite();
+  };
+  if (!read_wrist(left_wrist_frame_id, left_wrist) ||
+      !read_wrist(right_wrist_frame_id, right_wrist)) {
+    return false;
+  }
 
   // Eq. (11), in the same LOCAL_WORLD_ALIGNED frame as EstimateForce and
   // the WBC tasks: A_b,i = [-[r_bi]x; I].
@@ -278,6 +302,19 @@ std::size_t torsoComplianceLogSampleCount() {
 }
 
 void saveEstimateForceLogs() {
+  if (!measured_wrist_admittance_log.empty()) {
+    std::ofstream measured_file("/tmp/crg_measured_wrist_state.txt");
+    measured_file << "time";
+    for (const auto* hand : {"l", "r"}) {
+      for (const auto* field : {"actual_p", "actual_v", "nominal_p", "nominal_v", "nominal_a", "command_a"}) {
+        for (const auto* axis : {"x", "y", "z"})
+          measured_file << " " << hand << "_" << field << "_" << axis;
+      }
+    }
+    measured_file << "\n" << std::setprecision(17);
+    for (const auto& row : measured_wrist_admittance_log)
+      measured_file << row.transpose() << "\n";
+  }
   std::ofstream metadata_file("/tmp/compliance_test_metadata.txt");
   metadata_file << compliance_test_metadata;
 
@@ -1429,6 +1466,7 @@ int main(const int argc, const char* argv[]) {
   double waist_yaw_test_duration_sec = 5.0;
   double waist_yaw_test_max_tau_nm = 12.0;
   bool use_mujoco_step = false;
+  double robot_opacity = 0.15;
   bool auto_save_logs = false;
   double stop_time_sec = -1.0;
   bool enable_torso_compliance_numeric_test = false;
@@ -1723,6 +1761,17 @@ int main(const int argc, const char* argv[]) {
       waist_yaw_test_max_tau_nm = std::atof(argv[++i]);
     } else if (a == "--use-mujoco-step") {
       use_mujoco_step = true;
+    } else if (a == "--robot-opacity" && i + 1 < argc) {
+      if (!parse_finite_double_argument(
+              "--robot-opacity", argv[++i], robot_opacity)) {
+        return -1;
+      }
+      if (robot_opacity < 0.0 || robot_opacity > 1.0) {
+        std::cerr << "--robot-opacity must be in [0, 1] "
+                  << "(0 = hidden, 1 = original material opacity)."
+                  << std::endl;
+        return -1;
+      }
     } else if (a == "--disable-feedback-loops") {
       disable_feedback_loops = true;
       feedback_loop_option_user_set = true;
@@ -2005,6 +2054,8 @@ int main(const int argc, const char* argv[]) {
             << "  --external-fx-segment <duration_sec> <left_fx_N> <right_fx_N>\n"
             << "    Repeat for a piecewise-constant fx profile. Internal boundaries are steps;\n"
             << "    the outer ramp applies only to the first load and final unload.\n"
+            << "    Without gait tests, each hand's world-x force may be in [-8, 8] N;\n"
+            << "    gait tests retain the forward-only range [0, 8] N.\n"
             << "  --collaborative-transport-force-profile\n"
             << "    Applies the same continuously varying forward force to both hands.\n"
             << "    Default phases are 5 N cruise -> smooth 5.5 N lead -> smooth 4.5 N\n"
@@ -2088,6 +2139,9 @@ int main(const int argc, const char* argv[]) {
             << "    A valid forward hand command must remain active for 0.25 s before submission.\n"
             << "    Differential motion and yaw intent are diagnostic only in phase 2.\n"
             << "Other:\n"
+            << "  --robot-opacity <0..1> (default 0.15)\n"
+            << "    Robot display opacity: 0 hides the body, 1 keeps original material opacity.\n"
+            << "    Floor, force arrows and application-point markers are unaffected.\n"
             << "  --joint-pd-hold-test\n"
             << "    Bypasses WBC and holds the initial joint pose with bounded joint PD torques.\n"
             << "  --mujoco-torque-limit-scale <scale>\n"
@@ -2264,26 +2318,32 @@ int main(const int argc, const char* argv[]) {
   double external_fx_profile_max_force_n = std::max(
       external_left_fx_newton,
       external_right_fx_newton);
+  double external_fx_profile_min_force_n = std::min(
+      {0.0, external_left_fx_newton, external_right_fx_newton});
   bool external_fx_profile_has_positive_force =
       external_fx_profile_max_force_n >
       crg_gait_zero_wrench_tolerance;
   bool external_fx_profile_has_dwell_sized_segment = false;
   if (use_segmented_fx_profile) {
+    // Signed disturbances are supported for standing experiments. Keep all
+    // experimental gait modes within their existing forward-force envelope.
+    const double min_segment_force_n =
+        enable_any_gait_test ? 0.0 : -crg_gait_max_forward_force_n;
     double cumulative_duration_sec = 0.0;
     for (std::size_t index = 0;
          index < external_fx_segments.size();
          ++index) {
       const auto& segment = external_fx_segments[index];
       if (segment.duration_sec <= 0.0 ||
-          segment.left_fx_newton < 0.0 ||
-          segment.right_fx_newton < 0.0 ||
+          segment.left_fx_newton < min_segment_force_n ||
+          segment.right_fx_newton < min_segment_force_n ||
           segment.left_fx_newton >
               crg_gait_max_forward_force_n ||
           segment.right_fx_newton >
               crg_gait_max_forward_force_n) {
         std::cerr
             << "Every --external-fx-segment requires duration > 0 and "
-            << "left/right fx in [0, "
+            << "left/right fx in [" << min_segment_force_n << ", "
             << crg_gait_max_forward_force_n << "] N."
             << std::endl;
         return -1;
@@ -2304,6 +2364,9 @@ int main(const int argc, const char* argv[]) {
           std::max(
               segment.left_fx_newton,
               segment.right_fx_newton));
+      external_fx_profile_min_force_n = std::min(
+          {external_fx_profile_min_force_n,
+           segment.left_fx_newton, segment.right_fx_newton});
       external_fx_profile_has_positive_force =
           external_fx_profile_has_positive_force ||
           segment.left_fx_newton >
@@ -2757,6 +2820,11 @@ int main(const int argc, const char* argv[]) {
   }
 
   if (enable_torso_compliance_wbc_test) {
+    if (useRobot || !useSim) {
+      std::cerr << "Measured-wrist CRG WBC test is simulation-only; hardware "
+                << "state/wrench acquisition and safety require separate validation." << std::endl;
+      return -1;
+    }
     if (waist_roll_compliance_kp_user_set) {
       torso_spring_roll_kp = waist_roll_compliance_kp;
       std::cout << "Compatibility: --waist-roll-compliance-kp is treated as --torso-spring-roll-kp in torso compliance WBC test." << std::endl;
@@ -3097,7 +3165,7 @@ int main(const int argc, const char* argv[]) {
                   << (use_collaborative_transport_force_profile
                           ? collaborative_transport_force_profile
                                 .unconstrainedMinimumForceNewtons()
-                          : 0.0)
+                          : external_fx_profile_min_force_n)
                   << "\n"
                   << "external_fx_profile_conservative_max_n="
                   << external_fx_profile_max_force_n
@@ -3422,6 +3490,7 @@ int main(const int argc, const char* argv[]) {
   compliance_params.compliance_mode =
       labrob::ComplianceReferenceGenerator::ComplianceMode::HAND_ONLY;
   compliance_params.use_admittance_dynamics = true;
+  compliance_params.use_measured_wrist_state = enable_torso_compliance_wbc_test;
   compliance_params.rho_left = crg_rho;
   compliance_params.rho_right = crg_rho;
 
@@ -3480,7 +3549,8 @@ int main(const int argc, const char* argv[]) {
   // Eq. (6) arm admittance. Dividing translational Ma, Da and Ka by the
   // same positive scale preserves the normalized dynamics while multiplying
   // the unconstrained compliant response by that scale. The independent bound
-  // below still limits each pre-allocation admittance displacement component.
+  // below limits the force-equivalent equilibrium and allocation prediction;
+  // it is not a hard bound on the actual wrist position in measured mode.
   const double crg_ma_translation =
       crg_base_ma_translation / crg_admittance_scale;
   const double crg_da_translation =
@@ -3553,7 +3623,8 @@ int main(const int argc, const char* argv[]) {
           ? crg_ka_translation * crg_admittance_translation_limit_m
           : std::numeric_limits<double>::quiet_NaN();
   const double max_external_force_component_n = std::max(
-      {external_fx_profile_max_force_n,
+      {std::abs(external_fx_profile_max_force_n),
+       std::abs(external_fx_profile_min_force_n),
        std::abs(external_left_fx_newton),
        std::abs(external_left_fy_newton),
        std::abs(external_left_fz_newton),
@@ -3616,6 +3687,21 @@ int main(const int argc, const char* argv[]) {
       ComplianceVector6d::Zero();
   bool compliance_wrench_reference_initialized = false;
   bool compliance_wrench_reference_frozen = false;
+  bool measured_wrist_reference_initialized = false;
+  Eigen::Vector3d left_nominal_wrist_lever = Eigen::Vector3d::Zero();
+  Eigen::Vector3d right_nominal_wrist_lever = Eigen::Vector3d::Zero();
+  double measured_wrist_peak_error = 0.0;
+  double measured_wrist_peak_acceleration = 0.0;
+  int measured_wrist_consecutive_wbc_failures = 0;
+  if (compliance_params.use_measured_wrist_state) {
+    std::cout << "CRG: measured WORLD wrist translation feedback; "
+              << "nominal wrists calibrated once at activation and follow the gait plan; "
+              << "WBC tracks full-wrist acceleration (no residual-arm PD)." << std::endl;
+    compliance_test_metadata += "crg_state_source=measured_wrist_translation\n"
+        "hand_wbc_task=full_wrist_world_acceleration\n"
+        "hand_position_log_frame=absolute_world\n"
+        "crg_nominal_reference=activation_wrists_follow_planned_com_and_torso\n";
+  }
   
   walking_manager.init(robot_state, armatures);
   if (enable_any_gait_test) {
@@ -3747,7 +3833,7 @@ int main(const int argc, const char* argv[]) {
   }
   if (use_segmented_fx_profile) {
     std::cout
-        << "Piecewise-constant bimanual forward-force profile enabled ("
+        << "Piecewise-constant bimanual world-x force profile enabled ("
         << external_fx_segments.size() << " segments):" << std::endl;
     double segment_start_sec = external_force_start_sec;
     for (std::size_t index = 0;
@@ -3798,6 +3884,7 @@ int main(const int argc, const char* argv[]) {
   labrob::MujocoUI* mujoco_ui = nullptr;
   if (!use_mujoco_step) {
     mujoco_ui = labrob::MujocoUI::getInstance(mj_model_ptr, mj_data_ptr);
+    mujoco_ui->setRobotOpacity(robot_opacity);
   }
 
   static int framerate = 60.0;
@@ -4675,7 +4762,7 @@ int main(const int argc, const char* argv[]) {
 	          }
 
 	          // The log-only numeric diagnostic retains the quasi-static manual
-	          // input. The actual WBC test runs Eq. (6) admittance dynamics.
+	          // input. The WBC test closes dynamics on measured wrist errors.
 	          compliance_input.use_manual_delta_xc =
 	              !enable_torso_compliance_wbc_test;
 	          compliance_input.manual_delta_xc_left = torso_numeric_manual_delta_left;
@@ -4684,7 +4771,9 @@ int main(const int argc, const char* argv[]) {
 	              walking_manager.getRobotModel(),
 	              robot_state,
 	              torso_numeric_Ab_left,
-	              torso_numeric_Ab_right);
+	              torso_numeric_Ab_right,
+	              &compliance_input.left_wrist.actual,
+	              &compliance_input.right_wrist.actual);
 	          compliance_input.use_explicit_Ab = torso_numeric_Ab_valid;
 	          compliance_input.Ab_left = torso_numeric_Ab_left;
 	          compliance_input.Ab_right = torso_numeric_Ab_right;
@@ -4747,7 +4836,62 @@ int main(const int argc, const char* argv[]) {
 	          compliance_input.wrench_right_ref.setZero();
 	        }
 
+	        if (compliance_params.use_measured_wrist_state && wbc_compliance_active) {
+	          // The simulation state is sampled after physics; the plan was
+	          // computed before that step. Advance it by one controller sample.
+	          const auto nominal_body = walking_manager.getNominalBodyMotion().advanced(
+	              compliance_input.dt);
+	          if (nominal_body.valid && torso_numeric_Ab_valid) {
+	            if (!measured_wrist_reference_initialized) {
+	              left_nominal_wrist_lever = nominal_body.rotation.transpose() *
+	                  (compliance_input.left_wrist.actual.position - nominal_body.origin.position);
+	              right_nominal_wrist_lever = nominal_body.rotation.transpose() *
+	                  (compliance_input.right_wrist.actual.position - nominal_body.origin.position);
+	              measured_wrist_reference_initialized = true;
+	            }
+	            compliance_input.left_wrist.nominal = nominal_body.wrist(left_nominal_wrist_lever);
+	            compliance_input.right_wrist.nominal = nominal_body.wrist(right_nominal_wrist_lever);
+	            compliance_input.measured_wrist_state_valid = true;
+	          }
+	        }
 	        const auto compliance_output = compliance_reference_generator.update(compliance_input);
+	        if (compliance_params.use_measured_wrist_state && wbc_compliance_active) {
+	          measured_wrist_consecutive_wbc_failures = walking_manager.getWBCSolverStatus() == 0
+	              ? 0 : measured_wrist_consecutive_wbc_failures + 1;
+	          const double actual_error = std::max(
+	              (compliance_input.left_wrist.actual.position - compliance_input.left_wrist.nominal.position).norm(),
+	              (compliance_input.right_wrist.actual.position - compliance_input.right_wrist.nominal.position).norm());
+	          // Experiment guard, not a hardware safety certificate. A fallen
+	          // finite-state simulation must not be reported as a passing run.
+	          if (!compliance_output.valid || actual_error > 0.15 ||
+	              measured_wrist_consecutive_wbc_failures >= 20) {
+	            std::cerr << "Stopping measured-wrist compliance: "
+	                      << compliance_reference_generator.getDebugInfo().qpStatus()
+	                      << ", wrist_error_m=" << actual_error
+	                      << ", consecutive_wbc_failures=" << measured_wrist_consecutive_wbc_failures << std::endl;
+	            walking_manager.clearTorsoComplianceReference();
+	            walking_manager.clearHandComplianceReferences();
+	            walking_manager.clearInteractionWrenches();
+	            experiment_failed = true;
+	            stop_requested = true;
+	          } else {
+	            Eigen::Matrix<double, 37, 1> row;
+	            row << current_time,
+	                compliance_input.left_wrist.actual.position, compliance_input.left_wrist.actual.velocity,
+	                compliance_input.left_wrist.nominal.position, compliance_input.left_wrist.nominal.velocity,
+	                compliance_input.left_wrist.nominal.acceleration, compliance_output.left_wrist_acceleration_world,
+	                compliance_input.right_wrist.actual.position, compliance_input.right_wrist.actual.velocity,
+	                compliance_input.right_wrist.nominal.position, compliance_input.right_wrist.nominal.velocity,
+	                compliance_input.right_wrist.nominal.acceleration, compliance_output.right_wrist_acceleration_world;
+	            measured_wrist_admittance_log.push_back(row);
+	            measured_wrist_peak_error = std::max({measured_wrist_peak_error,
+	                (compliance_input.left_wrist.actual.position - compliance_input.left_wrist.nominal.position).norm(),
+	                (compliance_input.right_wrist.actual.position - compliance_input.right_wrist.nominal.position).norm()});
+	            measured_wrist_peak_acceleration = std::max({measured_wrist_peak_acceleration,
+	                compliance_output.delta_ddxc_left.head<3>().cwiseAbs().maxCoeff(),
+	                compliance_output.delta_ddxc_right.head<3>().cwiseAbs().maxCoeff()});
+	          }
+	        }
 
 	        compliance_time_log.push_back(current_time);
 	        compliance_delta_x_left_log.push_back(compliance_output.delta_xc_left);
@@ -4860,7 +5004,7 @@ int main(const int argc, const char* argv[]) {
 	          compliance_torso_Ab_valid_log.push_back(torso_numeric_Ab_valid ? 1 : 0);
 
 	          if (enable_torso_compliance_wbc_test) {
-	            if (!wbc_compliance_active) {
+	            if (!wbc_compliance_active || stop_requested) {
 	              walking_manager.clearTorsoComplianceReference();
 	              walking_manager.clearHandComplianceReferences();
 	              walking_manager.clearInteractionWrenches();
@@ -4869,8 +5013,8 @@ int main(const int argc, const char* argv[]) {
 	              // simulation this quantity is known exactly. Feeding the
 	              // inverse-dynamics EstimateForce output back into the same
 	              // WBC creates a non-physical algebraic loop (and amplifies
-	              // model/acceleration error), so reserve that estimate for the
-	              // CRG input and use the applied MuJoCo wrench here.
+	              // model/acceleration error), so retain that estimate for logs
+	              // and use the applied MuJoCo wrench in both CRG and WBC here.
 	              ComplianceVector6d left_wbc_interaction_wrench =
 	                  ComplianceVector6d::Zero();
 	              ComplianceVector6d right_wbc_interaction_wrench =
@@ -4885,20 +5029,16 @@ int main(const int argc, const char* argv[]) {
 	            } else {
 	              walking_manager.clearInteractionWrenches();
 	            }
-	            if (wbc_compliance_active && compliance_output.valid) {
+	            if (!stop_requested && wbc_compliance_active && compliance_output.valid) {
 	              walking_manager.setTorsoComplianceReference(
 	                  compliance_output.delta_xb_final.tail<3>(),
 	                  compliance_output.delta_dxb.tail<3>(),
 	                  compliance_output.delta_ddxb.tail<3>());
-	              // Eq. (13)/(21): pass the spatial arm residual; the WBC
-	              // applies S_h and tracks only its selected 3D translation.
-	              walking_manager.setHandComplianceReferences(
-	                  compliance_output.delta_x_left_arm,
-	                  compliance_output.delta_x_right_arm,
-	                  compliance_output.delta_dx_left_arm,
-	                  compliance_output.delta_dx_right_arm,
-	                  compliance_output.delta_ddx_left_arm,
-	                  compliance_output.delta_ddx_right_arm);
+	              walking_manager.setMeasuredWristAdmittanceReferences(
+	                  compliance_output.x_left_ref_world.head<3>(),
+	                  compliance_output.x_right_ref_world.head<3>(),
+	                  compliance_output.left_wrist_acceleration_world,
+	                  compliance_output.right_wrist_acceleration_world);
 	            }
 	          }
 	        }
@@ -5100,6 +5240,12 @@ int main(const int argc, const char* argv[]) {
 
 	  }
 
+	  if (compliance_params.use_measured_wrist_state) {
+	    std::cout << "Measured-wrist CRG summary: samples=" << measured_wrist_admittance_log.size()
+	              << ", peak_error_m=" << measured_wrist_peak_error
+	              << ", peak_relative_acceleration_mps2=" << measured_wrist_peak_acceleration
+	              << ", failed=" << experiment_failed << std::endl;
+	  }
 	  if (auto_save_logs) {
 	    std::cout << "Auto-saving logs..." << std::endl;
 	    walking_manager.saveLogs();

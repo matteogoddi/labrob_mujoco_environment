@@ -554,6 +554,7 @@ void WalkingManager::setHandComplianceReferences(
     const Eigen::Matrix<double, 6, 1>& left_arm_acceleration,
     const Eigen::Matrix<double, 6, 1>& right_arm_acceleration) {
     use_hand_compliance_reference_ = true;
+    use_measured_wrist_admittance_ = false;
     left_arm_compliance_offset_ = left_arm_offset;
     right_arm_compliance_offset_ = right_arm_offset;
     left_arm_compliance_velocity_ = left_arm_velocity;
@@ -564,12 +565,31 @@ void WalkingManager::setHandComplianceReferences(
 
 void WalkingManager::clearHandComplianceReferences() {
     use_hand_compliance_reference_ = false;
+    use_measured_wrist_admittance_ = false;
     left_arm_compliance_offset_.setZero();
     right_arm_compliance_offset_.setZero();
     left_arm_compliance_velocity_.setZero();
     right_arm_compliance_velocity_.setZero();
     left_arm_compliance_acceleration_.setZero();
     right_arm_compliance_acceleration_.setZero();
+}
+
+void WalkingManager::setMeasuredWristAdmittanceReferences(
+    const Eigen::Vector3d& left_position_world,
+    const Eigen::Vector3d& right_position_world,
+    const Eigen::Vector3d& left_acceleration_world,
+    const Eigen::Vector3d& right_acceleration_world) {
+    clearHandComplianceReferences();
+    if (!left_position_world.allFinite() || !right_position_world.allFinite() ||
+        !left_acceleration_world.allFinite() || !right_acceleration_world.allFinite()) {
+        return;
+    }
+    use_hand_compliance_reference_ = true;
+    use_measured_wrist_admittance_ = true;
+    left_arm_compliance_offset_.head<3>() = left_position_world;
+    right_arm_compliance_offset_.head<3>() = right_position_world;
+    left_arm_compliance_acceleration_.head<3>() = left_acceleration_world;
+    right_arm_compliance_acceleration_.head<3>() = right_acceleration_world;
 }
 
 void WalkingManager::setInteractionWrenches(
@@ -1666,6 +1686,16 @@ WalkingManager::update(
     desired_gait_configuration.torso.acc = (desired_gait_configuration.lsole.acc.tail(3) + desired_gait_configuration.rsole.acc.tail(3)) / 2.0;
     const Eigen::Matrix3d nominal_desired_torso_rotation = desired_gait_configuration.torso.pos;
 
+    // Save the plan BEFORE adding CRG torso corrections. Actual torso sway
+    // must remain visible in the measured total-wrist compliance error.
+    nominal_body_motion_.origin.position = desired_gait_configuration.com.pos;
+    nominal_body_motion_.origin.velocity = desired_gait_configuration.com.vel;
+    nominal_body_motion_.origin.acceleration = desired_gait_configuration.com.acc;
+    nominal_body_motion_.rotation = nominal_desired_torso_rotation;
+    nominal_body_motion_.angular_velocity = desired_gait_configuration.torso.vel;
+    nominal_body_motion_.angular_acceleration = desired_gait_configuration.torso.acc;
+    nominal_body_motion_.valid = true;
+
     if (use_torso_compliance_reference_) {
         // CRG offsets are expressed about world-aligned task axes, matching
         // the LOCAL_WORLD_ALIGNED torso Jacobian used by the WBC.
@@ -1677,6 +1707,8 @@ WalkingManager::update(
 
     desired_gait_configuration.use_hand_compliance =
         use_hand_compliance_reference_;
+    desired_gait_configuration.use_measured_wrist_admittance =
+        use_measured_wrist_admittance_;
     desired_gait_configuration.lhand_compliance_offset =
         left_arm_compliance_offset_;
     desired_gait_configuration.rhand_compliance_offset =

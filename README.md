@@ -1,3 +1,5 @@
+实际双腕反馈版 CRG 的控制接口、仿真命令及当前验证限制见 [说明](docs/measured_wrist_admittance.md)。
+
 ### PREREQUISITES 
 You need the following dependencies:
 - glfw3
@@ -160,4 +162,3 @@ The user manual can be found in (https://reliablerobotics.ai/wp-content/uploads/
       ```bash
       ./main --robot 'network_interface'
       ```
-

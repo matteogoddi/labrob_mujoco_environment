@@ -53,6 +53,10 @@ class MujocoUI {
     right_force_enabled_ = right_enabled;
   }
 
+  void setRobotOpacity(double opacity) {
+    robot_opacity_ = static_cast<float>(opacity);
+  }
+
   void render() {
     // get framebuffer viewport
     mjrRect viewport = {0, 0, 0, 0};
@@ -60,6 +64,18 @@ class MujocoUI {
 
     // update scene and render
     mjv_updateScene(model_ptr_, data_ptr_, &opt_, NULL, &cam_, mjCAT_ALL, &scn_);
+
+    // Adjust only robot-body geometry, preserving the floor and opaque
+    // force arrows/markers added below. Keep intentionally invisible geoms
+    // invisible, and preserve any transparency in the original material.
+    for (int i = 0; i < scn_.ngeom; ++i) {
+      mjvGeom& geom = scn_.geoms[i];
+      if (geom.objtype == mjOBJ_GEOM && geom.objid >= 0 &&
+          geom.objid < model_ptr_->ngeom &&
+          model_ptr_->geom_bodyid[geom.objid] > 0) {
+        geom.rgba[3] *= robot_opacity_;
+      }
+    }
 
     const auto add_vector_arrow = [this](
         const mjtNum point_world[3],
@@ -88,7 +104,29 @@ class MujocoUI {
           point_world[1] + vector_visual_scale * vector_world[1],
           point_world[2] + vector_visual_scale * vector_world[2]
       };
-        mjv_connector(geom, mjGEOM_ARROW, arrow_radius, point_world, arrow_end);
+      mjv_connector(geom, mjGEOM_ARROW, arrow_radius, point_world, arrow_end);
+      scn_.ngeom += 1;
+    };
+
+    const auto add_application_point = [this](
+        const mjtNum point_world[3],
+        const mjtNum force_world[3],
+        const mjtNum torque_world[3]
+    ) {
+      // Mark the actual xfrc_applied point (wrist body COM). Hide both the
+      // marker and arrows during zero-wrench recovery intervals.
+      if ((mju_norm3(force_world) <= 1e-9 &&
+           mju_norm3(torque_world) <= 1e-9) ||
+          scn_.ngeom >= scn_.maxgeom) {
+        return;
+      }
+      // Larger than the arrow shaft and a distinct color, so the origin
+      // remains identifiable after increasing the arrow width.
+      const mjtNum marker_size[3] = {0.014, 0.014, 0.014};
+      const float marker_rgba[4] = {1.0f, 0.9f, 0.0f, 1.0f};
+      mjvGeom* geom = scn_.geoms + scn_.ngeom;
+      mjv_initGeom(geom, mjGEOM_SPHERE, marker_size, point_world, nullptr, marker_rgba);
+      geom->emission = 0.6f;
       scn_.ngeom += 1;
     };
 
@@ -97,12 +135,14 @@ class MujocoUI {
     static const float left_torque_rgba[4] = {0.6f, 0.2f, 1.0f, 1.0f};
     static const float right_torque_rgba[4] = {1.0f, 0.2f, 0.8f, 1.0f};
     if (left_force_enabled_) {
-      add_vector_arrow(left_force_point_world_, left_force_world_, 0.05, 0.03, left_force_rgba);
-      add_vector_arrow(left_force_point_world_, left_torque_world_, 0.15, 0.02, left_torque_rgba);
+      add_vector_arrow(left_force_point_world_, left_force_world_, 0.05, 0.008, left_force_rgba);
+      add_vector_arrow(left_force_point_world_, left_torque_world_, 0.15, 0.006, left_torque_rgba);
+      add_application_point(left_force_point_world_, left_force_world_, left_torque_world_);
     }
     if (right_force_enabled_) {
-      add_vector_arrow(right_force_point_world_, right_force_world_, 0.05, 0.03, right_force_rgba);
-      add_vector_arrow(right_force_point_world_, right_torque_world_, 0.15, 0.02, right_torque_rgba);
+      add_vector_arrow(right_force_point_world_, right_force_world_, 0.05, 0.008, right_force_rgba);
+      add_vector_arrow(right_force_point_world_, right_torque_world_, 0.15, 0.006, right_torque_rgba);
+      add_application_point(right_force_point_world_, right_force_world_, right_torque_world_);
     }
 
     mjr_render(viewport, &scn_, &con_);
@@ -233,7 +273,9 @@ class MujocoUI {
     // Visualize contact points and contact forces
     opt_.flags[mjVIS_CONTACTPOINT] = true;
     opt_.flags[mjVIS_CONTACTFORCE] = true;
-    opt_.flags[mjVIS_TRANSPARENT] = true;
+    // Use explicit robot opacity in render(), without MuJoCo's additional
+    // global transparency multiplier.
+    opt_.flags[mjVIS_TRANSPARENT] = false;
 
     cam_.distance = 4.0;
 
@@ -296,6 +338,7 @@ class MujocoUI {
   mjtNum right_torque_world_[3];
   bool left_force_enabled_;
   bool right_force_enabled_;
+  float robot_opacity_ = 0.15f;
 
 };
 

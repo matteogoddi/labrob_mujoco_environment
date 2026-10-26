@@ -5,6 +5,7 @@
 
 #include <Eigen/Dense>
 #include <casadi/casadi.hpp>
+#include <hrp4_locomotion/WristAdmittanceState.hpp>
 
 namespace labrob {
 
@@ -47,6 +48,12 @@ public:
     // If false, use quasi-static mapping: delta_x = K^{-1} F.
     bool use_admittance_dynamics = true;
 
+    // Live WBC mode: translational acceleration feedback from actual wrists.
+    // False retains the virtual-model/manual paths for numerical comparisons.
+    // Requires measured_wrist_state_valid; never falls back to virtual state.
+    bool use_measured_wrist_state = false;
+    Vector3d measured_acceleration_limit = Vector3d::Constant(2.0); // m/s^2
+
     // Arm admittance parameters:
     // M_a * delta_ddx + D_a * delta_dx + K_a * delta_x = S * (wrench - wrench_ref)
     Matrix6d Ma_left = Matrix6d::Identity();
@@ -85,8 +92,9 @@ public:
     Vector6d delta_xb_min = Vector6d::Constant(-1e9);
     Vector6d delta_xb_max = Vector6d::Constant(1e9);
 
-    // Arm compliant displacement bounds.
-    // This is symmetric: |delta_xc| <= delta_xc_limit.
+    // Symmetric virtual/predicted displacement bounds. In measured mode these
+    // also bound K^-1 F before computing restoring acceleration; they are NOT
+    // hard constraints on actual wrist position (WBC tracking can be imperfect).
     Vector6d delta_xc_left_limit = Vector6d::Constant(1e9);
     Vector6d delta_xc_right_limit = Vector6d::Constant(1e9);
 
@@ -103,6 +111,12 @@ public:
 
   struct Input {
     double dt = 0.001;
+
+    // Measured mode uses WORLD translation only, regardless of the legacy
+    // local-pose fields below. Angular/cross-coupled admittance is unsupported.
+    bool measured_wrist_state_valid = false;
+    MeasuredWristState left_wrist;
+    MeasuredWristState right_wrist;
 
     // Frame contract: wrench deviations, compliant offsets and A_b,i/J_b,i
     // must all be expressed in the same task frame as x_*_nominal_local
@@ -151,11 +165,20 @@ public:
   };
 
   struct Output {
-    // Raw hand compliance displacement from admittance or stiffness mapping.
+    // In measured mode these absolute WORLD accelerations are the WBC hand
+    // commands. The legacy residual-arm fields below are allocation diagnostics
+    // only; their finite differences must NOT be fed to the hand controller.
+    bool uses_measured_wrist_state = false;
+    Vector3d left_wrist_acceleration_world = Vector3d::Zero();
+    Vector3d right_wrist_acceleration_world = Vector3d::Zero();
+    // Virtual mode: integrated hand compliance. Measured mode: bounded
+    // one-step prediction of actual-minus-nominal translation, used ONLY by
+    // torso allocation/gait diagnostics, not as an independent WBC trajectory.
     Vector6d delta_xc_left = Vector6d::Zero();
     Vector6d delta_xc_right = Vector6d::Zero();
 
-    // Hand compliance velocity / acceleration.
+    // Measured mode: relative predicted velocity and model acceleration from
+    // current error. Acceleration is NOT obtained by differentiating predictions.
     Vector6d delta_dxc_left = Vector6d::Zero();
     Vector6d delta_dxc_right = Vector6d::Zero();
     Vector6d delta_ddxc_left = Vector6d::Zero();
@@ -182,8 +205,9 @@ public:
     // Final torso correction sent to WBC.
     Vector6d delta_xb_final = Vector6d::Zero();
 
-    // Discrete derivatives of the final torso and residual-arm outputs used
-    // by Eqs. (20)--(21). They are zero on the first update after reset().
+    // Torso derivatives retain the filtered target history. Residual-arm
+    // derivatives are legacy-only and remain zero in measured-wrist mode.
+    // Discrete derivatives are zero on the first update after reset().
     Vector6d delta_dxb = Vector6d::Zero();
     Vector6d delta_ddxb = Vector6d::Zero();
     Vector6d delta_dx_left_arm = Vector6d::Zero();
@@ -192,8 +216,9 @@ public:
     Vector6d delta_ddx_right_arm = Vector6d::Zero();
 
     // Final references for WBC.
-    // x_*_ref_local are expressed in the selected local frame.
-    // x_*_ref_world are transformed into world frame.
+    // Legacy: local residual references and their world transforms. Measured:
+    // x_*_ref_world.head<3>() is the absolute one-step wrist prediction;
+    // local/rotational hand pose fields are not WBC commands in that mode.
     Vector6d x_left_ref_local = Vector6d::Zero();
     Vector6d x_right_ref_local = Vector6d::Zero();
     Vector6d x_left_ref_world = Vector6d::Zero();
@@ -245,6 +270,14 @@ public:
 
 private:
   void buildSolver();
+
+  bool computeMeasuredArmCompliance(
+      const MeasuredWristState& state,
+      const Vector6d& wrench_error,
+      const Matrix6d& Ma, const Matrix6d& Da, const Matrix6d& Ka,
+      const Matrix6d& S, const Vector6d& displacement_limit, double dt,
+      Vector6d& displacement, Vector6d& velocity, Vector6d& acceleration,
+      Vector3d& acceleration_world) const;
 
   Vector6d computeArmCompliance(
       const Vector6d& wrench,

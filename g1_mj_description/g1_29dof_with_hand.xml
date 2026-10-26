@@ -226,8 +226,8 @@
                                 <inertial pos="-0.00171735 -0.0262819 0.000107789" quat="0.703174 0.710977 -0.00017564 -0.00766553" mass="0.0203063" diaginertia="4.61314e-06 3.86645e-06 1.53495e-06"/>
                                 <joint name="left_hand_thumb_2_joint" pos="0 0 0" axis="0 0 1" range="0 1.74533" actuatorfrcrange="-1.4 1.4"/>
                                 <geom type="mesh" contype="0" conaffinity="0" group="1" density="0" rgba="0.7 0.7 0.7 1" mesh="left_hand_thumb_2_link"/>
-                                <geom class="soft_fingertip" type="mesh" group="2" rgba="1.0 0.45 0.1 1" mesh="left_hand_thumb_2_link" friction="4.0 1.2 0.05" solref="0.008 2.2" solimp="0.86 0.96 0.006" margin="0.001"/>
-                                <site name="r1_left_hand_grasp" size="0.014" pos="0 -0.042 0.004" rgba="1 0 0 1"/>
+                                <geom class="soft_fingertip" type="mesh" group="2" rgba="1.0 0.45 0.1 0" mesh="left_hand_thumb_2_link" friction="4.0 1.2 0.05" solref="0.008 2.2" solimp="0.86 0.96 0.006" margin="0.001"/>
+                                <site name="r1_left_hand_grasp" size="0.014" pos="0 -0.042 0.004" rgba="1 0 0 0"/>
                               </body>
                             </body>
                           </body>
@@ -240,7 +240,7 @@
                               <inertial pos="0.0262819 0.00171735 -0.000107789" quat="0.502612 0.491799 0.502639 0.502861" mass="0.0203063" diaginertia="4.61314e-06 3.86645e-06 1.53495e-06"/>
                               <joint name="left_hand_middle_1_joint" pos="0 0 0" axis="0 0 1" range="-1.74533 0" actuatorfrcrange="-1.4 1.4"/>
                               <geom type="mesh" contype="0" conaffinity="0" group="1" density="0" rgba="0.7 0.7 0.7 1" mesh="left_hand_middle_1_link"/>
-                              <geom class="soft_fingertip" type="mesh" group="2" rgba="1.0 0.45 0.1 1" mesh="left_hand_middle_1_link" friction="3.6 0.8 0.03"/>
+                              <geom class="soft_fingertip" type="mesh" group="2" rgba="1.0 0.45 0.1 0" mesh="left_hand_middle_1_link" friction="3.6 0.8 0.03"/>
                             </body>
                           </body>
                           <body name="left_hand_index_0_link" pos="0.1192 0.0046 0.0285">
@@ -252,7 +252,7 @@
                               <inertial pos="0.0262819 0.00171735 -0.000107789" quat="0.502612 0.491799 0.502639 0.502861" mass="0.0203063" diaginertia="4.61314e-06 3.86645e-06 1.53495e-06"/>
                               <joint name="left_hand_index_1_joint" pos="0 0 0" axis="0 0 1" range="-1.74533 0" actuatorfrcrange="-1.4 1.4"/>
                               <geom type="mesh" contype="0" conaffinity="0" group="1" density="0" rgba="0.7 0.7 0.7 1" mesh="left_hand_index_1_link"/>
-                              <geom class="soft_fingertip" type="mesh" group="2" rgba="1.0 0.45 0.1 1" mesh="left_hand_index_1_link" friction="3.6 0.8 0.03"/>
+                              <geom class="soft_fingertip" type="mesh" group="2" rgba="1.0 0.45 0.1 0" mesh="left_hand_index_1_link" friction="3.6 0.8 0.03"/>
                             </body>
                           </body>
                         </body>
@@ -313,8 +313,8 @@
                                 <inertial pos="-0.00171735 0.0262819 0.000107789" quat="0.710977 0.703174 0.00766553 0.00017564" mass="0.0203063" diaginertia="4.61314e-06 3.86645e-06 1.53495e-06"/>
                                 <joint name="right_hand_thumb_2_joint" pos="0 0 0" axis="0 0 1" range="-1.74533 0" actuatorfrcrange="-1.4 1.4"/>
                                 <geom type="mesh" contype="0" conaffinity="0" group="1" density="0" rgba="0.7 0.7 0.7 1" mesh="right_hand_thumb_2_link"/>
-                                <geom class="soft_fingertip" type="mesh" group="2" rgba="1.0 0.45 0.1 1" mesh="right_hand_thumb_2_link" friction="4.0 1.2 0.05" solref="0.008 2.2" solimp="0.86 0.96 0.006" margin="0.001"/>
-                                <site name="r1_right_hand_grasp" size="0.014" pos="0 0.042 0.004" rgba="0 1 0 1"/>
+                                <geom class="soft_fingertip" type="mesh" group="2" rgba="1.0 0.45 0.1 0" mesh="right_hand_thumb_2_link" friction="4.0 1.2 0.05" solref="0.008 2.2" solimp="0.86 0.96 0.006" margin="0.001"/>
+                                <site name="r1_right_hand_grasp" size="0.014" pos="0 0.042 0.004" rgba="0 1 0 0"/>
                               </body>
                             </body>
                           </body>
@@ -327,7 +327,7 @@
                               <inertial pos="0.0262819 -0.00171735 -0.000107789" quat="0.502861 0.502639 0.491799 0.502612" mass="0.0203063" diaginertia="4.61314e-06 3.86645e-06 1.53495e-06"/>
                               <joint name="right_hand_middle_1_joint" pos="0 0 0" axis="0 0 1" range="0 1.74533" actuatorfrcrange="-1.4 1.4"/>
                               <geom type="mesh" contype="0" conaffinity="0" group="1" density="0" rgba="0.7 0.7 0.7 1" mesh="right_hand_middle_1_link"/>
-                              <geom class="soft_fingertip" type="mesh" group="2" rgba="1.0 0.45 0.1 1" mesh="right_hand_middle_1_link" friction="3.6 0.8 0.03"/>
+                              <geom class="soft_fingertip" type="mesh" group="2" rgba="1.0 0.45 0.1 0" mesh="right_hand_middle_1_link" friction="3.6 0.8 0.03"/>
                             </body>
                           </body>
                           <body name="right_hand_index_0_link" pos="0.1192 -0.0046 0.0285">
@@ -339,7 +339,7 @@
                               <inertial pos="0.0262819 -0.00171735 -0.000107789" quat="0.502861 0.502639 0.491799 0.502612" mass="0.0203063" diaginertia="4.61314e-06 3.86645e-06 1.53495e-06"/>
                               <joint name="right_hand_index_1_joint" pos="0 0 0" axis="0 0 1" range="0 1.74533" actuatorfrcrange="-1.4 1.4"/>
                               <geom type="mesh" contype="0" conaffinity="0" group="1" density="0" rgba="0.7 0.7 0.7 1" mesh="right_hand_index_1_link"/>
-                              <geom class="soft_fingertip" type="mesh" group="2" rgba="1.0 0.45 0.1 1" mesh="right_hand_index_1_link" friction="3.6 0.8 0.03"/>
+                              <geom class="soft_fingertip" type="mesh" group="2" rgba="1.0 0.45 0.1 0" mesh="right_hand_index_1_link" friction="3.6 0.8 0.03"/>
                             </body>
                           </body>
                         </body>

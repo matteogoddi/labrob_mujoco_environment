@@ -195,7 +195,8 @@ WholeBodyController::WholeBodyController(
     wbc_solver_by_support_count_[support_count] =
         std::make_unique<qpsolvers::QPSolverEigenWrapper<double>>(
             std::make_shared<qpsolvers::HPIPMQPSolver>(
-                n_wbc_variables_, equality_count, n_wbc_inequalities_));
+                n_wbc_variables_, equality_count,
+                2 * n_joints_ + support_count * 4 * n_contacts_));
   }
 }
 
@@ -262,6 +263,16 @@ WholeBodyController::compute_inverse_dynamics(
       J_rhand_arm.col(index) = J_rhand_.col(index);
       J_rhand_arm_dot.col(index) = J_rhand_dot_.col(index);
     }
+  }
+
+  if (desired.use_measured_wrist_admittance) {
+    // The command is TOTAL wrist acceleration, including torso/base motion.
+    // Subtracting A_b * torso again, or masking these columns, would count the
+    // allocation twice. The separate torso task supplies the allocation bias.
+    J_lhand_arm = J_lhand_;
+    J_rhand_arm = J_rhand_;
+    J_lhand_arm_dot = J_lhand_dot_;
+    J_rhand_arm_dot = J_rhand_dot_;
   }
 
   // Apply the Cartesian task selector to the complete hand-task model, not
@@ -395,7 +406,7 @@ WholeBodyController::compute_inverse_dynamics(
   // produced by the CRG and close position/velocity feedback on the measured
   // arm-only wrist displacement, rather than treating delta_x itself as an
   // acceleration error.
-  const Eigen::Matrix<double, 6, 1> a_lhand_compliance_total =
+  Eigen::Matrix<double, 6, 1> a_lhand_compliance_total =
       params_.S_hand_compliance *
       desired.lhand_compliance_acceleration +
       params_.Kp_hand_compliance.cwiseProduct(left_arm_position_error) +
@@ -403,7 +414,7 @@ WholeBodyController::compute_inverse_dynamics(
           params_.S_hand_compliance *
               desired.lhand_compliance_velocity -
           left_arm_velocity);
-  const Eigen::Matrix<double, 6, 1> a_rhand_compliance_total =
+  Eigen::Matrix<double, 6, 1> a_rhand_compliance_total =
       params_.S_hand_compliance *
       desired.rhand_compliance_acceleration +
       params_.Kp_hand_compliance.cwiseProduct(right_arm_position_error) +
@@ -411,6 +422,13 @@ WholeBodyController::compute_inverse_dynamics(
           params_.S_hand_compliance *
               desired.rhand_compliance_velocity -
           right_arm_velocity);
+  if (desired.use_measured_wrist_admittance) {
+    // M^-1(F - D*edot - K*e) already contains the closed-loop feedback.
+    a_lhand_compliance_total = params_.S_hand_compliance *
+        desired.lhand_compliance_acceleration;
+    a_rhand_compliance_total = params_.S_hand_compliance *
+        desired.rhand_compliance_acceleration;
+  }
   if (desired.use_hand_compliance) {
     left_hand_compliance_acceleration_reference_ =
         a_lhand_compliance_total;
@@ -422,6 +440,12 @@ WholeBodyController::compute_inverse_dynamics(
         desired.rhand_compliance_offset.head<3>();
     left_hand_compliance_position_achieved_ = left_arm_position;
     right_hand_compliance_position_achieved_ = right_arm_position;
+    if (desired.use_measured_wrist_admittance) {
+      left_hand_compliance_position_achieved_ =
+          robot_data.oMf[lhand_idx_].translation();
+      right_hand_compliance_position_achieved_ =
+          robot_data.oMf[rhand_idx_].translation();
+    }
   } else {
     left_hand_compliance_acceleration_reference_.setZero();
     right_hand_compliance_acceleration_reference_.setZero();
@@ -434,9 +458,11 @@ WholeBodyController::compute_inverse_dynamics(
   // Build cost function
   Eigen::MatrixXd H_acc = Eigen::MatrixXd::Zero(6 + n_joints_, 6 + n_joints_);
   Eigen::VectorXd f_acc = Eigen::VectorXd::Zero(6 + n_joints_);
+  const double com_weight = params_.weight_com *
+      (desired.use_measured_wrist_admittance ? params_.measured_wrist_com_weight_scale : 1.0);
 
   H_acc += params_.weight_q_ddot * Eigen::MatrixXd::Identity(6 + n_joints_, 6 + n_joints_);
-  H_acc += params_.weight_com * (J_com.transpose() * J_com);
+  H_acc += com_weight * (J_com.transpose() * J_com);
   H_acc += params_.weight_lsole * (J_lsole_.transpose() * J_lsole_);
   H_acc += params_.weight_rsole * (J_rsole_.transpose() * J_rsole_);
   H_acc += params_.weight_torso * (J_torso_.bottomRows<3>().transpose() * J_torso_.bottomRows<3>());
@@ -450,7 +476,7 @@ WholeBodyController::compute_inverse_dynamics(
   H_acc += params_.weight_angular_momentum * centroidal_momentum_matrix.transpose() * cmm_selection_matrix.transpose() *
       std::pow(sample_time_, 2.0) * cmm_selection_matrix * centroidal_momentum_matrix;
 
-  f_acc += params_.weight_com * J_com.transpose() * (a_com_drift - a_com_total);
+  f_acc += com_weight * J_com.transpose() * (a_com_drift - a_com_total);
   f_acc += params_.weight_lsole * J_lsole_.transpose() * (a_lsole_drift - a_lsole_total);
   f_acc += params_.weight_rsole * J_rsole_.transpose() * (a_rsole_drift - a_rsole_total);
   f_acc += params_.weight_torso * J_torso_.bottomRows<3>().transpose() * (a_torso_orientation_drift - a_torso_orientation_total);
@@ -611,14 +637,27 @@ WholeBodyController::compute_inverse_dynamics(
   for (int i = 0; i < n_contacts_; ++i) {
     C_force_right.block(4 * i, 3 * i, 4, 3) = C_force_block * current.rsole.pos.R.transpose();
   }
-  Eigen::MatrixXd C(C_acc.rows() + 2 * C_force_left.rows(), n_wbc_variables_);
-  C << C_acc, Eigen::MatrixXd::Zero(C_acc.rows(), 2 * 3 * n_contacts_),
-      Eigen::MatrixXd::Zero(C_force_left.rows(), 6 + n_joints_), C_force_left, Eigen::MatrixXd::Zero(C_force_left.rows(), 3 * n_contacts_),
-      Eigen::MatrixXd::Zero(C_force_right.rows(), 6 + n_joints_), Eigen::MatrixXd::Zero(C_force_right.rows(), 3 * n_contacts_), C_force_right;
-  Eigen::VectorXd d_min(d_min_acc.rows() + 2 * d_min_force_one.rows());
-  Eigen::VectorXd d_max(d_max_acc.rows() + 2 * d_max_force_one.rows());
-  d_min << d_min_acc, d_min_force_one, d_min_force_one;
-  d_max << d_max_acc, d_max_force_one, d_max_force_one;
+  // A swing foot's force is already constrained to exactly zero by A. Its
+  // friction inequalities would therefore be redundant, permanently active
+  // zero-slack rows: a degenerate barrier problem that can stall HPIPM in
+  // single support. Omit only those rows; every physical bound is unchanged.
+  const int inequality_count = C_acc.rows() + support_count * C_force_left.rows();
+  Eigen::MatrixXd C = Eigen::MatrixXd::Zero(inequality_count, n_wbc_variables_);
+  Eigen::VectorXd d_min(inequality_count), d_max(inequality_count);
+  C.topLeftCorner(C_acc.rows(), acceleration_variables) = C_acc;
+  d_min.head(d_min_acc.size()) = d_min_acc;
+  d_max.head(d_max_acc.size()) = d_max_acc;
+  int inequality_row = C_acc.rows();
+  const auto append_friction = [&](bool support, const Eigen::MatrixXd& cone, int column) {
+    if (!support) return;
+    C.block(inequality_row, column, cone.rows(), cone.cols()) = cone;
+    d_min.segment(inequality_row, cone.rows()) = d_min_force_one;
+    d_max.segment(inequality_row, cone.rows()) = d_max_force_one;
+    inequality_row += cone.rows();
+  };
+  append_friction(current.is_left_foot_support, C_force_left, acceleration_variables);
+  append_friction(current.is_right_foot_support, C_force_right,
+      acceleration_variables + force_variables_per_foot);
 
   auto& active_solver = wbc_solver_by_support_count_[support_count];
   active_solver->solve(H, f, A, b, C, d_min, d_max);

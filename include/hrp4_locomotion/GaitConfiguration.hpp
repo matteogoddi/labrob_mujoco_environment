@@ -40,6 +40,11 @@ struct GaitConfiguration {
   //   S_h xddot_h,ref = S_h xddot_h,nom + S_h Kp_h * delta_x_a
   //                                          + S_h Kd_h * delta_xdot_a.
   bool use_hand_compliance = false;
+  // Measured-state CRG already closes wrist position/velocity feedback.
+  // In this mode: offsets are absolute world positions (logging only),
+  // accelerations are absolute world commands, and WBC uses the FULL wrist
+  // Jacobian/drift without adding residual-arm PD a second time.
+  bool use_measured_wrist_admittance = false;
   Eigen::Vector<double, 6> lhand_compliance_offset =
       Eigen::Vector<double, 6>::Zero();
   Eigen::Vector<double, 6> rhand_compliance_offset =

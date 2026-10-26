@@ -244,6 +244,26 @@ ComplianceReferenceGenerator::update(const Input& input) {
     output.delta_dxc_right.setZero();
     output.delta_ddxc_left.setZero();
     output.delta_ddxc_right.setZero();
+  } else if (params_.use_measured_wrist_state) {
+    if (!input.measured_wrist_state_valid || input.use_manual_delta_xc ||
+        !params_.use_admittance_dynamics || !hand_reference_enabled ||
+        !Ab_left.allFinite() || !Ab_right.allFinite() ||
+        !computeMeasuredArmCompliance(
+            input.left_wrist, input.wrench_left - input.wrench_left_ref,
+            params_.Ma_left, params_.Da_left, params_.Ka_left, params_.S_left,
+            params_.delta_xc_left_limit, dt, output.delta_xc_left,
+            output.delta_dxc_left, output.delta_ddxc_left,
+            output.left_wrist_acceleration_world) ||
+        !computeMeasuredArmCompliance(
+            input.right_wrist, input.wrench_right - input.wrench_right_ref,
+            params_.Ma_right, params_.Da_right, params_.Ka_right, params_.S_right,
+            params_.delta_xc_right_limit, dt, output.delta_xc_right,
+            output.delta_dxc_right, output.delta_ddxc_right,
+            output.right_wrist_acceleration_world)) {
+      setDebugStatus(debug_.qp_status, "invalid_measured_wrist_state_or_parameters");
+      return output; // Do not advance any histories on invalid feedback.
+    }
+    output.uses_measured_wrist_state = true;
   } else if (input.use_manual_delta_xc) {
     output.delta_xc_left = input.manual_delta_xc_left;
     output.delta_xc_right = input.manual_delta_xc_right;
@@ -455,7 +475,7 @@ ComplianceReferenceGenerator::update(const Input& input) {
       torso_output_history_initialized_ = false;
     }
 
-    if (hand_reference_enabled) {
+    if (hand_reference_enabled && !output.uses_measured_wrist_state) {
       if (arm_output_history_initialized_) {
         output.delta_dx_left_arm =
             (output.delta_x_left_arm - delta_x_left_arm_prev_) / dt;
@@ -512,6 +532,19 @@ ComplianceReferenceGenerator::update(const Input& input) {
   output.x_right_ref_world =
       transformPoseToWorld(T_W_F, output.x_right_ref_local);
 
+  if (output.uses_measured_wrist_state) {
+    // One-step prediction, not an accumulated virtual trajectory. WBC uses
+    // the acceleration commands directly, with no second position/velocity PD.
+    output.x_left_ref_world.setZero();
+    output.x_right_ref_world.setZero();
+    output.x_left_ref_world.head<3>() = input.left_wrist.nominal.position +
+        dt * input.left_wrist.nominal.velocity +
+        dt * dt * input.left_wrist.nominal.acceleration + output.delta_xc_left.head<3>();
+    output.x_right_ref_world.head<3>() = input.right_wrist.nominal.position +
+        dt * input.right_wrist.nominal.velocity +
+        dt * dt * input.right_wrist.nominal.acceleration + output.delta_xc_right.head<3>();
+  }
+
   output.valid =
       isFiniteVector(output.delta_xc_left) &&
       isFiniteVector(output.delta_xc_right) &&
@@ -535,6 +568,60 @@ ComplianceReferenceGenerator::update(const Input& input) {
       output.qp_solved;
 
   return output;
+}
+
+bool ComplianceReferenceGenerator::computeMeasuredArmCompliance(
+    const MeasuredWristState& state, const Vector6d& wrench_error,
+    const Matrix6d& Ma, const Matrix6d& Da, const Matrix6d& Ka,
+    const Matrix6d& S, const Vector6d& displacement_limit, double dt,
+    Vector6d& displacement, Vector6d& velocity, Vector6d& acceleration,
+    Vector3d& acceleration_world) const {
+  if (!state.allFinite() || !wrench_error.allFinite() || !Ma.allFinite() ||
+      !Da.allFinite() || !Ka.allFinite() || !S.allFinite() ||
+      !displacement_limit.allFinite() ||
+      (displacement_limit.head<3>().array() < 0.0).any() ||
+      !params_.measured_acceleration_limit.allFinite() ||
+      (params_.measured_acceleration_limit.array() <= 0.0).any() ||
+      !S.bottomRows<3>().isZero() || !S.topRightCorner<3, 3>().isZero() ||
+      !Ma.topRightCorner<3, 3>().isZero() || !Ma.bottomLeftCorner<3, 3>().isZero() ||
+      !Da.topRightCorner<3, 3>().isZero() || !Da.bottomLeftCorner<3, 3>().isZero() ||
+      !Ka.topRightCorner<3, 3>().isZero() || !Ka.bottomLeftCorner<3, 3>().isZero()) {
+    return false;
+  }
+  const Matrix3d M = Ma.topLeftCorner<3, 3>();
+  const Matrix3d D = Da.topLeftCorner<3, 3>();
+  const Matrix3d K = Ka.topLeftCorner<3, 3>();
+  const Eigen::LDLT<Matrix3d> mass(M), damping(D), stiffness(K);
+  if (!M.isApprox(M.transpose()) || !D.isApprox(D.transpose()) ||
+      !K.isApprox(K.transpose()) || mass.info() != Eigen::Success ||
+      damping.info() != Eigen::Success || stiffness.info() != Eigen::Success ||
+      (mass.vectorD().array() <= 1e-10).any() ||
+      (damping.vectorD().array() < 0.0).any() ||
+      (stiffness.vectorD().array() <= 1e-10).any()) {
+    return false;
+  }
+  const Vector3d e = state.actual.position - state.nominal.position;
+  const Vector3d edot = state.actual.velocity - state.nominal.velocity;
+  // Limit the force-equivalent equilibrium, not the measured state. This
+  // preserves restoring feedback if a disturbance pushes the wrist past its
+  // limit; clamping the measurement would hide the actual tracking error.
+  const Vector3d force = (S * wrench_error).head<3>();
+  const Vector3d equilibrium = stiffness.solve(force);
+  const Vector3d bounded_equilibrium = equilibrium.cwiseMax(
+      -displacement_limit.head<3>()).cwiseMin(displacement_limit.head<3>());
+  Vector3d a = mass.solve(K * (bounded_equilibrium - e) - D * edot);
+  if (!e.allFinite() || !edot.allFinite() || !equilibrium.allFinite() ||
+      !a.allFinite()) {
+    return false;
+  }
+  a = a.cwiseMax(-params_.measured_acceleration_limit)
+       .cwiseMin(params_.measured_acceleration_limit);
+  acceleration.head<3>() = a;
+  velocity.head<3>() = edot + dt * a;
+  displacement.head<3>() = e + dt * velocity.head<3>();
+  acceleration_world = state.nominal.acceleration + a;
+  return acceleration_world.allFinite() && displacement.allFinite() &&
+      velocity.allFinite();
 }
 
 ComplianceReferenceGenerator::Vector6d

@@ -95,6 +95,18 @@ class HPIPMQPSolver : public QPSolver<double> {
     // solve QP
     d_dense_qp_ipm_solve(&qp_, &qp_sol_, &arg_, &workspace_);
     d_dense_qp_ipm_get_status(&workspace_, &status_);
+    if (status_ != 0 && diagnostic_failure_count_++ < 3) {
+      int iterations = 0;
+      double stationarity = 0.0, equality = 0.0, inequality = 0.0, complementarity = 0.0;
+      d_dense_qp_ipm_get_iter(&workspace_, &iterations);
+      d_dense_qp_ipm_get_max_res_stat(&workspace_, &stationarity);
+      d_dense_qp_ipm_get_max_res_eq(&workspace_, &equality);
+      d_dense_qp_ipm_get_max_res_ineq(&workspace_, &inequality);
+      d_dense_qp_ipm_get_max_res_comp(&workspace_, &complementarity);
+      std::cerr << "[HPIPM] status=" << status_ << ", iterations=" << iterations
+                << ", residuals(stat/eq/ineq/comp)=" << stationarity << "/"
+                << equality << "/" << inequality << "/" << complementarity << std::endl;
+    }
     d_dense_qp_sol_get_v(&qp_sol_, u_);
   }
 
@@ -120,6 +132,7 @@ class HPIPMQPSolver : public QPSolver<double> {
   void* ipm_arg_mem_;
 
   int status_ = -1;
+  int diagnostic_failure_count_ = 0;
   double* u_;
 
 }; // end class HPIPMQPSolver
