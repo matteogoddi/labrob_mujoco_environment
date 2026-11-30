@@ -12,6 +12,7 @@
 #include <DiscreteLIPDynamics.hpp>
 #include <ISMPC.hpp>
 #include <Stabilizer.hpp>
+#include <ZMPDistributor.hpp>
 #include <JointCommand.hpp>
 #include <RobotState.hpp>
 #include <WalkingData.hpp>
@@ -191,13 +192,16 @@ private:
   int64_t t_obs_msec_ = 0;
 
   // Model used by both the LIP dynamics and the IS-MPC (selected once here)
-  LIP_TYPE lip_type_ = LIP_TYPE::LIP;
+  LIP_TYPE lip_type_ = LIP_TYPE::PLIP;
   std::unique_ptr<labrob::DiscreteLIPDynamics> discrete_lip_dynamics_ptr_;
   // DCM stabilizer (holds a reference to *discrete_lip_dynamics_ptr_: declared after it)
   std::unique_ptr<labrob::Stabilizer> stabilizer_ptr_;
   // ZMP reference actually used for com.acc (MPC ZMP + stabilizer correction
   // when the stabilizer is applied, plain MPC ZMP otherwise). Logged every tick.
   Eigen::Vector3d stab_zmp_ref_ = Eigen::Vector3d::Zero();
+  // Contact wrench distributor: stab_zmp_ref_ -> foot wrench references for the WBC
+  std::unique_ptr<labrob::ZMPDistributor> zmp_distributor_ptr_;
+  bool use_zmp_distributor_ = true; // false: no wrench tracking term in the WBC
   std::unique_ptr<labrob::HandAdmittanceController> hac_ptr_;
 
   // Roll/pitch tilt of torso and pelvis measured at loop closure, with the yaw

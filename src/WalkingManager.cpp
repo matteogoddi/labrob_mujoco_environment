@@ -148,7 +148,11 @@ WalkingManager::init(const labrob::RobotState& initial_robot_state,
         "zmp_box_center", "current_disturbance", "contact_flags",
         "torso_orientation",     "torso_angular_velocity",
         "des_torso_orientation", "des_torso_angular_velocity",
-        "hac_eh", "hac_eh_dot"
+        "hac_eh", "hac_eh_dot",
+        "zmpd_total_force", "zmpd_wrench_left", "zmpd_wrench_right",
+        "zmpd_p_alpha", "zmpd_realized_zmp",
+        "zmpd_p_sharp_left", "zmpd_p_sharp_right",
+        "p_lwrist", "p_rwrist", "p_lwrist_des", "p_rwrist_des"
     }) { logger_.reserve(name, max_steps); }
 
     for (const char* name : {
@@ -156,6 +160,7 @@ WalkingManager::init(const labrob::RobotState& initial_robot_state,
         "execution_time_ekf", "execution_time_kf", "execution_time_update",
         "execution_time_res_obs", "execution_time_hac", "execution_time_coop_planner",
         "residual_vector_norm", "wbc_friction_coefficient", "zmp_box_yaw", "walking_state",
+        "zmpd_alpha",
         "friction_cone_ratio_left_x_fl", "friction_cone_ratio_left_x_fr", "friction_cone_ratio_left_x_bl", "friction_cone_ratio_left_x_br",
         "friction_cone_ratio_left_y_fl", "friction_cone_ratio_left_y_fr", "friction_cone_ratio_left_y_bl", "friction_cone_ratio_left_y_br",
         "friction_cone_ratio_right_x_fl", "friction_cone_ratio_right_x_fr", "friction_cone_ratio_right_x_bl", "friction_cone_ratio_right_x_br",
@@ -494,9 +499,9 @@ WalkingManager::init(const labrob::RobotState& initial_robot_state,
     //   x: ~1.0 cm, y: ~0.5 cm (foot constraint half-width is 2 cm), z: none.
     // If Ki is changed, rescale the bounds accordingly (bound = max_shift*eta/Ki).
     {
-        const double stab_Kp = 0.0;
+        const double stab_Kp = 1.0;
         const double stab_Kd = 2.0;
-        const double stab_Ki = 1.0;
+        const double stab_Ki = 0.0;
         const double stab_int_bound_x = 0.037;  // [m*s]
         const double stab_int_bound_y = 0.019;  // [m*s]
         const double stab_int_bound_z = 0.0;    // [m*s] no integral action on z
@@ -513,6 +518,17 @@ WalkingManager::init(const labrob::RobotState& initial_robot_state,
             stab_mb_half_y,
             *discrete_lip_dynamics_ptr_
         );
+    }
+
+
+    // CONTACT WRENCH DISTRIBUTOR (ZMP -> foot wrenches), same sole geometry as the WBC
+    {
+        const auto wbc_params = WholeBodyControllerParams::getDefaultParams();
+        labrob::ZMPDistributor::Params zd_params;
+        zd_params.foot_length   = wbc_params.foot_length;
+        zd_params.foot_width    = wbc_params.foot_width;
+        zd_params.moment_split  = labrob::ZMPDistributor::MomentSplit::SIGN_BASED;
+        zmp_distributor_ptr_ = std::make_unique<labrob::ZMPDistributor>(zd_params);
     }
 
 
@@ -721,7 +737,7 @@ WalkingManager::update(
     // From RB-WO    
     Eigen::Vector3d ef_zmp_3d = Eigen::Vector3d::Zero();
 
-    if (total_force.z() > 1e-5 && t_obs_msec_ >= 2000 && false) {
+    if (total_force.z() > 1e-5 && t_obs_msec_ >= 2000) {
 
         // SECOND FORMULA FOR ZMP POSITION WITH FORCE ESTIMATION WITH 1 CONTACT POINT PER FOOT
 
@@ -1480,6 +1496,37 @@ WalkingManager::update(
     }
 
 
+    /////////////////////////////////////
+    // CONTACT WRENCH DISTRIBUTION (ZMP -> foot wrenches)
+    /////////////////////////////////////
+
+    // Desired total contact force consistent with the CoM reference:
+    //   m p_c_ddot = F_contact + F_hands + m g   ->   F_contact = m (p_c_ddot - g) - F_hands
+    // (com.acc already contains -g). The hand forces are part of the model only
+    // in PLIP mode: in LIP mode they are not subtracted.
+    Eigen::Vector3d zmpd_total_force =
+        mass * (desired_gait_configuration.com.acc + Eigen::Vector3d(0.0, 0.0, 9.81));
+    if (discrete_lip_dynamics_ptr_->get_type() == LIP_TYPE::PLIP)
+        zmpd_total_force -= f_left_wrist + f_right_wrist;
+
+    if (use_zmp_distributor_) {
+        // Desired ZMP: stabilizer output after saturation (plain MPC ZMP
+        // during the transient / lateral mode, see stab_zmp_ref_)
+        zmp_distributor_ptr_->compute(
+            stab_zmp_ref_,
+            zmpd_total_force,
+            T_lsole.rotation(), T_lsole.translation(),
+            T_rsole.rotation(), T_rsole.translation(),
+            current_gait_configuration.is_left_foot_support,
+            current_gait_configuration.is_right_foot_support
+        );
+        whole_body_controller_ptr_->set_desired_foot_wrenches(
+            zmp_distributor_ptr_->get_left_wrench(),
+            zmp_distributor_ptr_->get_right_wrench());
+    } else {
+        whole_body_controller_ptr_->clear_desired_foot_wrenches();
+    }
+
     auto start_wbc = std::chrono::system_clock::now();
     #pragma omp parallel sections num_threads(2)
     {
@@ -1617,6 +1664,20 @@ WalkingManager::update(
 
     logger_.log("p_lsole", T_lsole.translation());
     logger_.log("p_rsole", T_rsole.translation());
+    logger_.log("p_lwrist", current_gait_configuration.lwrist.pos);
+    logger_.log("p_rwrist", current_gait_configuration.rwrist.pos);
+    logger_.log("p_lwrist_des", desired_gait_configuration.lwrist.pos);
+    logger_.log("p_rwrist_des", desired_gait_configuration.rwrist.pos);
+
+    // Contact wrench distributor (stale values when use_zmp_distributor_ is false)
+    logger_.log("zmpd_total_force", zmpd_total_force);
+    logger_.log("zmpd_alpha", zmp_distributor_ptr_->get_alpha());
+    logger_.log("zmpd_p_alpha", zmp_distributor_ptr_->get_p_alpha());
+    logger_.log("zmpd_p_sharp_left",  zmp_distributor_ptr_->get_p_left_sharp());
+    logger_.log("zmpd_p_sharp_right", zmp_distributor_ptr_->get_p_right_sharp());
+    logger_.log("zmpd_wrench_left",  zmp_distributor_ptr_->get_left_wrench());
+    logger_.log("zmpd_wrench_right", zmp_distributor_ptr_->get_right_wrench());
+    logger_.log("zmpd_realized_zmp", zmp_distributor_ptr_->get_realized_zmp());
     logger_.log("v_lsole", v_lsole.head<3>());
     logger_.log("v_rsole", v_rsole.head<3>());
     logger_.log("p_lsole_des", desired_gait_configuration.lsole.pos.p);

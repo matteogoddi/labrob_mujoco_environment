@@ -38,6 +38,7 @@ add_library(
     ${CMAKE_CURRENT_SOURCE_DIR}/src/WalkingManager.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/WholeBodyController.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/WristForceEstimator.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ZMPDistributor.cpp
 )
 
 target_include_directories(WalkingControllerLibrary

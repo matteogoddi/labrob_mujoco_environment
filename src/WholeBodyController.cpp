@@ -49,10 +49,12 @@ WholeBodyControllerParams WholeBodyControllerParams::getDefaultParams() {
   params.weight_rsole            = 1;
   params.weight_lwrist            = 1e-3;
   params.weight_rwrist            = 1e-3;
-  params.weight_torso            = 1e-3;
+  params.weight_torso            = 1e-2;//1e-3;
   params.weight_pelvis           = 1e-1;
   params.weight_angular_momentum = 1e-4;
   params.weight_regulation       = 1e-4;
+  // Foot-wrench tracking (ZMPDistributor references), per foot ||T f - w_des||^2
+  params.weight_wrench_tracking  = 1e-4;
 
   params.cmm_selection_matrix_x = 1e-1;
   params.cmm_selection_matrix_y = 1e-1;
@@ -415,10 +417,26 @@ WholeBodyController::compute_inverse_dynamics(
 
   // ── combined QP matrices (reuse pre-allocated buffers) ───────────────────
 
-  // H_wbc: update acceleration block (force blocks already set in constructor)
+  // H_wbc: update acceleration block
   H_wbc_.topLeftCorner(nv, nv) = H_acc_;
-  // f_wbc: update acceleration part (force part stays zero)
+  // f_wbc: update acceleration part
   f_wbc_.head(nv) = f_acc_;
+
+  // Force blocks: regularization (1e-9 I) + foot-wrench tracking
+  //   w * (||T_l f_l - w_des_l||^2 + ||T_r f_r - w_des_r||^2)
+  // -> H += w T^T T, f += -w T^T w_des (QP cost 1/2 x'Hx + f'x).
+  // Only the foot wrench is imposed: its split among the 4 corners is free
+  // (T has rank 6 on 12 corner-force components).
+  H_wbc_.block(nv, nv, 2*3*nc, 2*3*nc).setZero();
+  H_wbc_.block(nv, nv, 2*3*nc, 2*3*nc).diagonal().setConstant(1e-9);
+  f_wbc_.tail(2*3*nc).setZero();
+  if (has_wrench_reference_) {
+    const double w = params_.weight_wrench_tracking;
+    H_wbc_.block(nv,        nv,        3*nc, 3*nc).noalias() += w * T_l_.transpose() * T_l_;
+    H_wbc_.block(nv + 3*nc, nv + 3*nc, 3*nc, 3*nc).noalias() += w * T_r_.transpose() * T_r_;
+    f_wbc_.segment(nv,        3*nc).noalias() = -w * T_l_.transpose() * w_des_l_;
+    f_wbc_.segment(nv + 3*nc, 3*nc).noalias() = -w * T_r_.transpose() * w_des_r_;
+  }
 
   // A_wbc
   A_acc_wbc_.setZero(); b_acc_wbc_.setZero();

@@ -56,6 +56,7 @@ struct WholeBodyControllerParams {
   double weight_pelvis;
   double weight_regulation;
   double weight_angular_momentum;
+  double weight_wrench_tracking;  // sum_feet ||T f - w_des||^2 (ZMPDistributor foot wrenches)
   Eigen::MatrixXd weight_regulation_matrix;
 
   double cmm_selection_matrix_x;
@@ -105,6 +106,19 @@ class WholeBodyController {
   const Eigen::VectorXd& getLeftFootWrench()  const { return left_foot_wrench_; }
   const Eigen::VectorXd& getRightFootWrench() const { return right_foot_wrench_; }
 
+  // Desired foot wrenches [F; M] (world axes, moment about the sole origin, as
+  // T_l_/T_r_), e.g. from the ZMPDistributor. While set, each foot's 4 corner
+  // forces are regularized towards them through
+  // weight_wrench_tracking * ||T f - w_des||^2; the split among the corners is
+  // left to the QP. clear_desired_foot_wrenches() disables the term.
+  void set_desired_foot_wrenches(const Eigen::Matrix<double, 6, 1>& w_left,
+                                 const Eigen::Matrix<double, 6, 1>& w_right) {
+    w_des_l_ = w_left;
+    w_des_r_ = w_right;
+    has_wrench_reference_ = true;
+  }
+  void clear_desired_foot_wrenches() { has_wrench_reference_ = false; }
+
   int get_n_contacts() const { return n_contacts_; }
   double get_mu() const { return params_.mu; }
 
@@ -151,6 +165,9 @@ class WholeBodyController {
 
   std::unique_ptr<labrob::QpSolver> wbc_solver_ptr_;
   Eigen::VectorXd left_foot_wrench_, right_foot_wrench_;
+  Eigen::Matrix<double, 6, 1> w_des_l_ = Eigen::Matrix<double, 6, 1>::Zero();
+  Eigen::Matrix<double, 6, 1> w_des_r_ = Eigen::Matrix<double, 6, 1>::Zero();
+  bool has_wrench_reference_ = false;
 
   Eigen::Vector3d zmp_ref_ = Eigen::Vector3d::Zero();
   Eigen::Vector3d des_zmp_wbc_ = Eigen::Vector3d::Zero();
