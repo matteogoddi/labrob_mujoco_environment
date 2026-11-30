@@ -1,39 +1,135 @@
-# Unitree G1 experiments
+# Portable Control Framework for G1 Algorithm Development and Hardware Validation
 
-MuJoCo and the physical G1 share one ROS 2 Foxy RViz view and one Linux x86-64 Docker image, `g1-experiment:foxy`. The image supplies MuJoCo, ROS and the Unitree SDK. The checkout includes HPIPM and BLASFEO.
+> Docker deployment tests: the development laptop (13th Gen Intel Core i7 + RTX 3070 Ti) and workstation (AMD Ryzen 5 7500F + RTX 5060) both sustained 60 Hz. The integrated-graphics laptop ran at about 20 Hz and Windows with WSL2 at about 40 Hz. For deployment, use a laptop or desktop with a dedicated NVIDIA GPU and its driver installed.
 
-## 1. Install Docker and configure GPU acceleration
+MuJoCo and the physical G1 share a ROS 2 Foxy RViz interface and a Linux x86-64 Docker image, `g1-experiment:foxy`. The image includes MuJoCo, ROS and the Unitree SDK. The repository includes HPIPM and BLASFEO.
 
-| Host | One-time setup |
-| --- | --- |
-| Ubuntu 22.04, 24.04 or 26.04 | Install Docker Engine for your Ubuntu release and run the launcher from a local X11 or XWayland desktop. [Docker installation](https://docs.docker.com/engine/install/ubuntu/) |
-| Ubuntu 18.04 or 20.04 | Use a Docker Engine and graphics driver compatible with that release. These are legacy hosts outside Docker’s current Ubuntu installation list. The reference workstation runs 20.04. [Docker host requirements](https://docs.docker.com/engine/install/ubuntu/#os-requirements) |
-| Windows with WSL2 | Update WSL with `wsl --update` in PowerShell, install the Windows GPU driver, and enable Docker Desktop’s WSL2 backend and Ubuntu integration. Run the launcher in the Ubuntu terminal with WSLg available. The Docker backend needs access to the WSLg X11 socket, `/dev/dxg` and `/usr/lib/wsl`. [WSL GUI setup](https://learn.microsoft.com/en-us/windows/wsl/tutorials/gui-apps) · [Docker WSL integration](https://docs.docker.com/desktop/features/wsl/) · [WSLg containers](https://github.com/microsoft/wslg/blob/main/samples/container/Containers.md) |
+## 1. Install Docker and configure NVIDIA support
 
-**Native NVIDIA:** install the host driver. After stopping experiments, run `./scripts/setup-docker-nvidia` once to configure the NVIDIA Container Toolkit. The script restarts Docker. Intel and AMD integrated graphics use the host DRM render devices and the image’s Mesa driver. WSLg uses the Windows GPU through Mesa D3D12. [NVIDIA toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) · [WSLg adapter selection](https://github.com/microsoft/wslg/wiki/GPU-selection-in-WSLg)
+On Ubuntu, install Docker Engine from its official APT repository. If Docker is already installed, start with the `hello-world` check. [Install using the apt repository](https://docs.docker.com/engine/install/ubuntu/#install-using-the-apt-repository)
 
-On creation of a graphical session, the launcher probes OpenGL, prefers NVIDIA and falls back to the available Mesa adapter. Read **OpenGL renderer** in the first terminal. A GPU model or `D3D12 (GPU model)` identifies hardware rendering. `llvmpipe` or `softpipe` means CPU rendering.
+```bash
+# Add the Docker signing key
+sudo apt update
+sudo apt install ca-certificates curl
+sudo install -m 0755 -d /etc/apt/keyrings
+sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+sudo chmod a+r /etc/apt/keyrings/docker.asc
 
-## 2. Enter Docker, build and run the simulation
+# Register the repository
+sudo tee /etc/apt/sources.list.d/docker.sources <<EOF
+Types: deb
+URIs: https://download.docker.com/linux/ubuntu
+Suites: $(. /etc/os-release && echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}")
+Components: stable
+Architectures: $(dpkg --print-architecture)
+Signed-By: /etc/apt/keyrings/docker.asc
+EOF
+sudo apt update
+```
 
-Run **`./scripts/g1-docker run sim` in both host terminals** from the same checkout. The first starts the container and the second joins it. On first use, the launcher builds the image if needed. At either container prompt, type `build` once and wait for it to finish.
+```bash
+# Install Docker Engine and its plugins
+sudo apt install docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
 
-| Inside terminal 1 | Inside terminal 2 |
-| --- | --- |
-| `rviz` opens the observer. | `sim` starts MuJoCo. |
+# Verify the installation
+sudo docker run hello-world
+```
 
-Edit source on the host. To test a planner or WBC change, stop MuJoCo with Ctrl+C and type **`build && sim`**. RViz can stay open. The build cache persists in `build/docker-dev/`. Stop both programs before exiting the first shell.
+```bash
+# Clone the experiment branch
+git clone --b dai-Experiment https://github.com/matteogoddi/labrob_mujoco_environment.git
+cd labrob_mujoco_environment
 
-For offline deployment, verify the supplied files with `sha256sum -c SHA256SUMS` and import the image with `docker load -i g1-experiment-foxy-linux-amd64.tar.gz`. To develop, run `git clone -b dai-Experiment g1-simulation-source.bundle g1-simulation` and use its launcher. A standalone launcher with only the image runs prebuilt programs and skips the source build.
+# On native Linux with an NVIDIA GPU
+./scripts/setup-docker-nvidia
+```
+
+When setup finishes without errors, continue to section 2. On the first simulation launch, an `OpenGL renderer:` line naming your NVIDIA GPU confirms that the simulation uses GPU acceleration.
+
+## 2. Build and run the MuJoCo simulation
+
+Open two terminals on the graphical desktop, both at the same repository root.
+
+```bash
+# Terminal 1 (host) — build the image and enter the container
+./scripts/g1-docker build
+./scripts/g1-docker run sim
+```
+
+```bash
+# Terminal 1 (container) — compile the source and launch RViz
+build && rviz
+```
+
+```bash
+# Terminal 2 (host) — join the same container
+./scripts/g1-docker run sim
+```
+
+```bash
+# Terminal 2 (container)
+sim
+```
+
+After editing the planner or whole-body controller (WBC) on the host, press `Ctrl+C` in terminal 2 to stop MuJoCo, then rebuild and restart it. RViz can stay open.
+
+```bash
+build && sim
+```
+
+Terminal 1 reports the active device under `OpenGL renderer`. A value of `llvmpipe` or `softpipe` indicates software rendering. Stop both programs before exiting the first container shell.
 
 ## 3. Connect and test a physical G1
 
-1. Connect the robot Ethernet cable to a native Linux host and configure the interface on the robot subnet. Run **`./scripts/g1-docker run robot` in both host terminals**. If several wired interfaces are active, append the robot-facing interface name. Use the source build from section 2.
-2. Type `rviz` in the first shell. Confirm joint motion matches the G1 and the status reads `Dex3 left live, right live`. RViz displays the Model 13 mesh. The default hardware feedback mapping is Mode 5. The default hardware frame, `pelvis`, shows relative pose. A world-aligned foot height requires a validated base transform and physical contact confirmation.
-3. **Mode 5 suspended arm test:** keep the robot fully supported by the hoist, start in its firmware’s zero-torque condition, clear both arms, stop other controllers and station an operator at the physical stop. Type `robot` in the second shell. Press `d`, then separately `y`, to request Develop mode. Releasing the motion service can remove whole-body support. Wait for `Develop verified. Arms idle.` before pressing `1` for the four-second arm movement. The current Mode 5 test ends at step 1.
-4. Space, `x`, Esc or Ctrl+C requests a software stop. Use the physical stop for an emergency or lost communication. To hand control back while ready or holding, press `r`, then confirm separately with `y`. Keep the hoist loaded and verify the restored service and posture locally. If the robot started in Develop mode, recover with its remote. [Unitree deployment procedure](https://github.com/unitreerobotics/unitree_rl_gym/blob/main/deploy/deploy_real/README.md#startup-process)
+After building the source in section 2, connect the G1 to a native Linux host over Ethernet. Configure the wired interface on the robot's subnet.
 
-**Mode 13 hardware only:** use `rviz hardware_mode:=13`. With the robot supported and the firmware-specific Develop handoff confirmed locally, `robot --mode13` starts the separate WBC experiment. The controller checks machine mode and motion-service release. Its gamepad uses A for initial IMU calibration, X for CoM feedback, B for a walking-state change and Y to exit.
+```bash
+# Run in both host terminals
+./scripts/g1-docker run robot
+
+# If several wired interfaces are active, identify the robot-facing interface
+# and specify it in both terminals (replace enp3s0 with its name).
+# ip -br addr
+# ./scripts/g1-docker run robot enp3s0
+```
+
+```bash
+# Terminal 1 (container) — observe Mode 5 feedback
+rviz
+```
+
+Confirm that the joint motion in RViz matches the robot and that the status reads `Dex3 left live, right live`. RViz uses Mode 5 feedback mapping by default and displays the Model 13 mesh. The `pelvis` frame shows relative pose. To interpret foot height above the ground, verify the base transform and confirm physical foot contact.
+
+**Mode 5 suspended arm test.** Keep the robot fully supported by the hoist. Start with the firmware in its zero-torque state, clear the area around both arms, stop other controllers and station an operator at the physical emergency stop. Releasing the motion service can remove whole-body support.
+
+```bash
+# Terminal 2 (container)
+robot
+```
+
+| Key in the controller | Action |
+| --- | --- |
+| `d`, then `y` separately | Request Develop mode. |
+| `1` | Wait for `Develop verified. Arms idle.` before pressing this key. The four-second arm movement completes the current Mode 5 test. |
+| Space, `x`, `Esc` or `Ctrl+C` | Request a software stop. Use the physical emergency stop in an emergency or if communication is lost. |
+| `r`, then `y` separately | Hand back control while ready or holding. Keep the hoist loaded and verify the restored service and posture at the robot. If the robot started in Develop mode, use its remote to recover. |
+
+For the hardware handoff procedure, see the [Unitree deployment guide](https://github.com/unitreerobotics/unitree_rl_gym/blob/main/deploy/deploy_real/README.md#startup-process).
+
+**Mode 13 hardware only.** Keep the hoist loaded and confirm the Develop mode handoff for the installed firmware at the robot before starting this WBC experiment. The controller checks the machine mode and verifies that the motion service has released control.
+
+```bash
+# Terminal 1 (container)
+rviz hardware_mode:=13
+```
+
+```bash
+# Terminal 2 (container)
+robot --mode13
+```
+
+On the gamepad, press `A` for initial IMU calibration, `X` for center-of-mass feedback, `B` to change walking state and `Y` to exit.
 
 ## 4. Six staged actions in MuJoCo
 
