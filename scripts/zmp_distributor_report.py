@@ -68,10 +68,10 @@ def Rz(t):
     return np.array([[c, -s], [s, c]])
 
 
-def sole(p, yaw, chamfer=0.012):
-    """Sole outline (l x w rectangle with chamfered corners), world 2-D."""
-    l, w, k = FOOT_L / 2, FOOT_W / 2, chamfer
-    loc = np.array([[l - k, w], [-l + k, w], [-l, w - k], [-l, -w + k], [-l + k, -w], [l - k, -w], [l, -w + k], [l, w - k]])
+def sole(p, yaw):
+    """Sole outline (l x w rectangle), world 2-D."""
+    l, w = FOOT_L / 2, FOOT_W / 2
+    loc = np.array([[l, w], [-l, w], [-l, -w], [l, -w]])
     return p + loc @ Rz(yaw).T
 
 
@@ -109,15 +109,37 @@ def page_text(fig, items, x0=0.08, y0=0.93):
     return y
 
 
-def cases(fig, x, y, lhs, rows, fs=12):
-    """lhs = { row0 ; row1 } with a large curly brace (mathtext has no cases env)."""
-    fig.text(x, y, lhs, fontsize=fs, va="center")
-    xb = x + 0.012 * len(lhs.replace("\\", "").replace("{", "").replace("}", "").replace("$", "")) * fs / 12 * 0.62
-    fig.text(xb, y, "{", fontsize=fs * 2.6, va="center", family="DejaVu Sans", weight="ultralight")
+def overlay(fig):
+    ov = fig.add_axes([0, 0, 1, 1], zorder=-1); ov.set_xlim(0, 1); ov.set_ylim(0, 1); ov.axis("off")
+    return ov
+
+
+def brace(ov, x, y_top, y_bot, w=0.010, lw=1.1):
+    """Left curly brace drawn as a path (figure-fraction coordinates)."""
+    from matplotlib.path import Path
+    from matplotlib.patches import PathPatch
+    ry = w * A4[0] / A4[1]            # same radius in inches along x and y
+    m = 0.5 * (y_top + y_bot); xm = x + w / 2
+    verts = [(x + w, y_top), (xm, y_top), (xm, y_top - ry),
+             (xm, m + ry),
+             (xm, m), (x, m),
+             (xm, m), (xm, m - ry),
+             (xm, y_bot + ry),
+             (xm, y_bot), (x + w, y_bot)]
+    codes = [Path.MOVETO, Path.CURVE3, Path.CURVE3, Path.LINETO, Path.CURVE3, Path.CURVE3,
+             Path.CURVE3, Path.CURVE3, Path.LINETO, Path.CURVE3, Path.CURVE3]
+    ov.add_patch(PathPatch(Path(verts, codes), fc="none", ec="k", lw=lw))
+
+
+def cases(fig, ov, x_eq, y, lhs, rows, fs=12, dy=0.014, x_cond=0.085):
+    """lhs = { value_0  cond_0 ; value_1  cond_1 }; lhs right-aligned at x_eq."""
+    fig.text(x_eq, y, lhs, fontsize=fs, ha="right", va="center")
+    xb = x_eq + 0.008
+    brace(ov, xb, y + dy + 0.011, y - dy - 0.011)
     for k, (val, cond) in enumerate(rows):
-        yy = y + (0.011 if k == 0 else -0.013)
-        fig.text(xb + 0.025, yy, val, fontsize=fs, va="center")
-        fig.text(xb + 0.115, yy, cond, fontsize=fs - 1, va="center")
+        yy = y + (dy if k == 0 else -dy)
+        fig.text(xb + 0.022, yy, val, fontsize=fs, va="center")
+        fig.text(xb + 0.022 + x_cond, yy, cond, fontsize=fs - 1, va="center")
 
 
 # ─────────────────────────────── pages ──────────────────────────────────────
@@ -178,7 +200,7 @@ def page_single_support(pdf):
 
     ax = fig.add_axes([0.15, 0.58, 0.70, 0.33]); ax.set_aspect("equal"); ax.axis("off")
     p, yaw = np.array([0.0, 0.0]), np.deg2rad(8)
-    ax.add_patch(Polygon(sole(p, yaw, 0.0), closed=True, fc="#7fa7d9", ec="k", lw=1.0, alpha=0.35))
+    ax.add_patch(Polygon(sole(p, yaw), closed=True, fc="#7fa7d9", ec="k", lw=1.0, alpha=0.35))
     ax.plot(*p, "k+", ms=10); ax.annotate("$p_{st}$", p, xytext=(-18, -14), textcoords="offset points", fontsize=12)
     l, w = FOOT_L / 2, FOOT_W / 2
     for k, c in zip([1, 2, 3, 4], [(l, w), (l, -w), (-l, w), (-l, -w)]):
@@ -190,10 +212,6 @@ def page_single_support(pdf):
     ax.annotate("$p_z^{des}$", pz, xytext=(8, 6), textcoords="offset points", color=RED, fontsize=13)
     arrow(ax, pz, p, color="#555", lw=1)
     ax.text(0.005, 0.016, "$p_{st}-p_z^{des}$", fontsize=11, color="#555")
-    R = Rz(yaw)
-    o = np.array([-0.12, -0.055])
-    arrow(ax, o, o + np.array([0.03, 0])); arrow(ax, o, o + np.array([0, 0.03]))
-    ax.text(*(o + [0.032, -0.004]), "$x$"); ax.text(*(o + [-0.008, 0.033]), "$y$")
     ax.set_xlim(-0.14, 0.14); ax.set_ylim(-0.07, 0.07)
     ax.set_title("top view: stance sole", fontsize=10)
 
@@ -204,9 +222,8 @@ def page_single_support(pdf):
         (0.05, "$F_{st} = F_{tot}, \\qquad M_{st} = -\\,(p_{st} - p_z^{des}) \\times F_{tot}, \\qquad M_{st,z} = 0$",
          dict(fontsize=13, dx=0.06)),
         (0.045, "$F_{sw} = 0, \\qquad M_{sw} = 0$", dict(fontsize=13, dx=0.06)),
-        (0.05, "Neither $\\alpha$ nor the local frame are needed here: $p_z^{des}$ is already inside the stance sole "
-               "thanks", {}),
-        (0.018, "to the moving-box saturation performed by the stabilizer.", {}),
+        (0.05, "$p_z^{des}$ is already inside the stance sole thanks to the moving-box saturation performed by "
+               "the stabilizer.", {}),
     ], y0=0.55)
     pdf.savefig(fig); plt.close(fig)
 
@@ -283,37 +300,54 @@ def page_ds_moment(pdf):
          {}),
     ], y0=0.955)
 
-    # oblique view of the two feet (world x forward, y left, z up)
+    # Layout of [1], Fig. 6: oblique front view (world x forward -> towards the viewer, down-right;
+    # y left -> up-right, z up). Right foot on the left of the picture, left foot on the right.
+    ex_s, ey_s = np.array([0.45, -0.30]), np.array([0.95, 0.35])
+
     def P(x, y, z=0.0):
-        return np.array([-y + 0.55 * x, 0.32 * x + z])
-    ax = fig.add_axes([0.10, 0.55, 0.80, 0.33]); ax.set_aspect("equal"); ax.axis("off")
-    pR, pL = np.array([0.0, -0.13]), np.array([0.10, 0.13])
-    pz = np.array([0.04, -0.01])
-    for p, c in [(pR, "#f1e3d3"), (pL, "#dbe6f3")]:
-        pts = np.array([P(*q) for q in sole(p, 0.0)])
-        ax.add_patch(Polygon(pts, closed=True, fc=c, ec="k", lw=1))
-        ax.plot(*P(*p), "o", mfc="white", mec="k", ms=5)
-    hR, hL = 0.17, 0.12
+        return x * ex_s + y * ey_s + np.array([0.0, z])
+    ax = fig.add_axes([0.10, 0.55, 0.80, 0.34]); ax.set_aspect("equal"); ax.axis("off")
+    pR, pL = np.array([0.0, -0.12]), np.array([0.0, 0.12])
+    yR, yL = np.deg2rad(-8), np.deg2rad(8)
+    pz = np.array([0.03, -0.03])
+    for p, yw in [(pR, yR), (pL, yL)]:
+        ax.add_patch(Polygon(np.array([P(*q) for q in sole(p, yw)]), closed=True, fc="white", ec="k", lw=1.1))
+    # dotted line p_R -> p_L
+    ax.plot(*np.c_[P(*pR), P(*pL)], c="k", ls=":", lw=1)
+    # forces
+    alpha = 0.62; H = 0.24
+    hR, hL = alpha * H, (1 - alpha) * H
     arrow(ax, P(*pR), P(*pR, hR), color=RED, lw=2.2, ms=14)
     arrow(ax, P(*pL), P(*pL, hL), color=RED, lw=2.2, ms=14)
-    arrow(ax, P(*pz), P(*pz, hR + hL), color=RED, lw=2.2, ms=14, ls="--")
-    ax.plot(*P(*pz), "o", c="k", ms=3)
-    for p, h in [(pR, 0.09), (pL, 0.065)]:
-        c = P(*p, h)
-        ax.add_patch(Arc(c, 0.07, 0.025, theta1=200, theta2=520, color=RED, lw=1.6))
-        arrow(ax, c + [0.034, 0.002], c + [0.035, 0.006], color=RED, ms=10)
-    for p, t, off in [(pR, "$p_R$", (-6, -16)), (pL, "$p_L$", (6, -12)), (pz, "$p_z^{des}$", (-8, -18))]:
-        ax.annotate(t, P(*p), xytext=off, textcoords="offset points", fontsize=12)
-    ax.text(*(P(*pR, hR) + [-0.03, 0.01]), "$F_R$", color=RED, fontsize=12)
-    ax.text(*(P(*pL, hL) + [0.01, 0.0]), "$F_L$", color=RED, fontsize=12)
-    ax.text(*(P(*pz, hR + hL) + [0.01, 0.0]), "$F_R+F_L$", color=RED, fontsize=12)
-    ax.text(*(P(*pR, 0.09) + [0.045, -0.006]), "$M_R$", color=RED, fontsize=12)
-    ax.text(*(P(*pL, 0.065) + [-0.09, -0.006]), "$M_L$", color=RED, fontsize=12)
-    o = P(-0.06, 0.26)
-    arrow(ax, o, P(-0.06 + 0.07, 0.26), ms=9); arrow(ax, o, P(-0.06, 0.26 + 0.07), ms=9)
-    ax.text(*(P(-0.06 + 0.075, 0.26) + [0.004, -0.01]), "$x_{loc}$", fontsize=11)
-    ax.text(*(P(-0.06, 0.26 + 0.075) + [-0.03, 0.0]), "$y_{loc}$", fontsize=11)
-    ax.set_xlim(-0.38, 0.22); ax.set_ylim(-0.08, 0.36)
+    arrow(ax, P(*pz), P(*pz, H), color=RED, lw=2.2, ms=14, ls="--")
+    # moments: circular arrows around the foot forces
+    for p, h in [(pR, 0.55 * hR), (pL, 0.6 * hL)]:
+        c = P(*p, h); a, b = 0.032, 0.011
+        th = np.deg2rad(np.linspace(-40, 250, 60))
+        ax.plot(c[0] + a * np.cos(th), c[1] + b * np.sin(th), c=RED, lw=1.6)
+        tip = c + [a * np.cos(th[-1]), b * np.sin(th[-1])]
+        prev = c + [a * np.cos(th[-4]), b * np.sin(th[-4])]
+        arrow(ax, prev, tip + (tip - prev) * 0.3, color=RED, ms=11)
+    # points
+    for p in (pR, pL):
+        ax.plot(*P(*p), "o", mfc="white", mec="k", ms=5, zorder=5)
+    ax.plot(*P(*pz), "o", c="k", ms=3.5, zorder=5)
+    # local frame: origin at the midpoint of the soles, mean yaw
+    m = 0.5 * (pL + pR); Rm = Rz(0.5 * (yL + yR)); L = 0.065
+    exl, eyl = m + Rm @ [L, 0], m + Rm @ [0, L]
+    arrow(ax, P(*m), P(*exl), ms=9, lw=1.0); arrow(ax, P(*m), P(*eyl), ms=9, lw=1.0)
+    ax.text(*(P(*exl) + [0.004, -0.014]), "$x_{loc}$", fontsize=11)
+    ax.text(*(P(*eyl) + [-0.035, 0.010]), "$y_{loc}$", fontsize=11)
+    # labels
+    ax.annotate("$p_R$", P(*pR), xytext=(4, -16), textcoords="offset points", fontsize=12)
+    ax.annotate("$p_L$", P(*pL), xytext=(6, -12), textcoords="offset points", fontsize=12)
+    ax.annotate("$p_z^{des}$", P(*pz), xytext=(-4, -18), textcoords="offset points", fontsize=12)
+    ax.text(*(P(*pR, hR) + [-0.035, -0.012]), "$F_R$", color=RED, fontsize=12)
+    ax.text(*(P(*pL, hL) + [-0.035, -0.012]), "$F_L$", color=RED, fontsize=12)
+    ax.text(*(P(*pz, H) + [-0.03, 0.012]), "$F_R+F_L$", color=RED, fontsize=12)
+    ax.text(*(P(*pR, 0.55 * hR) + [-0.075, -0.004]), "$M_R$", color=RED, fontsize=12)
+    ax.text(*(P(*pL, 0.6 * hL) + [0.038, -0.004]), "$M_L$", color=RED, fontsize=12)
+    ax.set_xlim(-0.24, 0.24); ax.set_ylim(-0.08, 0.30)
 
     y = page_text(fig, [
         (0.0, "$M_0 \\;=\\; M_R + M_L \\;=\\; -(p_R - p_z^{des}) \\times F_R \\;-\\; (p_L - p_z^{des}) \\times F_L, "
@@ -329,14 +363,21 @@ def page_ds_moment(pdf):
         (0.04, "$M_0^{loc} = R_{loc}^T M_0$", dict(fontsize=13, dx=0.36)),
         (0.035, "Distribution rule (eqs. (10)-(13) of [1]):", {}),
     ], y0=0.53)
-    y -= 0.045
-    fig.text(0.16, y, "$M_{R,y}^{loc} = \\alpha\\, M_{0,y}^{loc}, \\qquad M_{L,y}^{loc} = (1-\\alpha)\\, M_{0,y}^{loc}$",
-             fontsize=13, va="center")
-    y -= 0.06
-    cases(fig, 0.12, y, "$M_{R,x}^{loc} =$", [("$M_{0,x}^{loc}$", "if  $M_{0,x}^{loc} < 0$"),
-                                              ("$0$", "otherwise")], fs=13)
-    cases(fig, 0.52, y, "$M_{L,x}^{loc} =$", [("$0$", "if  $M_{0,x}^{loc} < 0$"),
-                                              ("$M_{0,x}^{loc}$", "otherwise")], fs=13)
+    ov = overlay(fig)
+    xR, xL = 0.25, 0.67                  # right-alignment of the left-hand sides
+    y -= 0.035
+    fig.text(xR - 0.06, y, "Right foot", fontsize=10, style="italic", va="center")
+    fig.text(xL - 0.06, y, "Left foot", fontsize=10, style="italic", va="center")
+    y -= 0.035
+    fig.text(xR, y, "$M_{R,y}^{loc} \\;=$", fontsize=12, ha="right", va="center")
+    fig.text(xR + 0.03, y, "$\\alpha\\, M_{0,y}^{loc}$", fontsize=12, va="center")
+    fig.text(xL, y, "$M_{L,y}^{loc} \\;=$", fontsize=12, ha="right", va="center")
+    fig.text(xL + 0.03, y, "$(1-\\alpha)\\, M_{0,y}^{loc}$", fontsize=12, va="center")
+    y -= 0.055
+    cases(fig, ov, xR, y, "$M_{R,x}^{loc} \\;=$", [("$M_{0,x}^{loc}$", "if  $M_{0,x}^{loc} < 0$"),
+                                                   ("$0$", "otherwise")])
+    cases(fig, ov, xL, y, "$M_{L,x}^{loc} \\;=$", [("$0$", "if  $M_{0,x}^{loc} < 0$"),
+                                                   ("$M_{0,x}^{loc}$", "otherwise")])
     y -= 0.06
     fig.text(0.23, y, "$M_j = R_{loc}\\, M_j^{loc}, \\qquad w_j^{des} = [\\,F_j\\,;\\ M_j\\,], \\qquad j \\in \\{L, R\\}$",
              fontsize=13, va="center")

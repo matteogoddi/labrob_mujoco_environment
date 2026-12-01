@@ -305,25 +305,6 @@ WalkingManager::init(const labrob::RobotState& initial_robot_state,
     initial_gait_configuration.pelvis.vel = Eigen::Vector3d::Zero();
     initial_gait_configuration.pelvis.acc = Eigen::Vector3d::Zero();
 
-    // Freeze the measured roll/pitch tilt (yaw removed) as the orientation
-    // reference offset.  The desired torso/pelvis attitude is a pure Rz(yaw)
-    // in update(): on hardware the robot always stands 1-2 deg off vertical,
-    // so that reference is unreachable and leaves a permanent error which
-    // Kp_orientation turns into a constant base roll/pitch demand from the
-    // very first tick.  Referencing the tilt measured at loop closure makes
-    // the orientation tasks regulate *deviations* from the initial attitude;
-    // absolute verticality stays enforced by the CoM/ZMP tasks.
-    // Left at identity in simulation, where the model starts upright.
-    if (useRobot && false) {
-        auto tilt_of = [](const Eigen::Matrix3d& R) {
-            return Eigen::Matrix3d(
-                labrob::Rz<double>(std::atan2(R(1, 0), R(0, 0))).transpose() * R
-            );
-        };
-        R_tilt_torso_  = tilt_of(Eigen::Matrix3d(robot_data.oMf[torso_idx_].rotation()));
-        R_tilt_pelvis_ = tilt_of(initial_robot_state.orientation.toRotationMatrix());
-    }
-
     // Save and read again footstep plan to double check it's working:
     //std::string footstep_plan_path = "/tmp/ditch-footstep-plan-argos.txt";
     //labrob::saveFootstepPlan(walking_data_.footstep_plan, footstep_plan_path);
@@ -375,7 +356,10 @@ WalkingManager::init(const labrob::RobotState& initial_robot_state,
     p_F_init.x() = 0.5 * (p_lsole_init.x() + p_rsole_init.x());
     p_F_init.y() = 0.5 * (p_lsole_init.y() + p_rsole_init.y());
     p_F_init.z() = 0;//0.5 * (p_lsole_init.z() + p_rsole_init.z());
-    const Eigen::Matrix3d R_F_init = T_lsole_init.rotation(); // starting support = left foot
+    // Yaw-only orientation of the starting support foot (left), consistent with
+    // the frame used at runtime by updateHACLocalFrame()
+    const Eigen::Matrix3d R_F_init = Rz(std::atan2(T_lsole_init.rotation()(1, 0),
+                                                   T_lsole_init.rotation()(0, 0)));
  
     // --- HAC: initial hand positions as rest positions ---
     const Eigen::Vector3d p_lhand_W = robot_data.oMf[lwrist_idx_].translation();
@@ -421,6 +405,10 @@ WalkingManager::init(const labrob::RobotState& initial_robot_state,
     // Initialize last support foot for the HAC
     hac_last_support_foot_ = labrob::Foot::LEFT;
 
+    // Initial (frozen) orientation of F: yaw of the starting support foot (left).
+    // It is only updated at support switches, see updateHACLocalFrame().
+    R_F_hac_ = R_F_init;
+
 
     // ONLINE PLANNER INIT
     labrob::FootstepPlannerCoop::Params coop_fp;
@@ -431,11 +419,11 @@ WalkingManager::init(const labrob::RobotState& initial_robot_state,
     // Calcola ell dalla posizione iniziale misurata
     const double foot_separation = std::abs( T_lsole_init.translation().y() - T_rsole_init.translation().y());  // ≈ 0.276m
     // coop_fp.ell = foot_separation;
-    coop_fp.ell = 0.23;
+    coop_fp.ell = 0.16;//0.23;
     std::cout << "Initial foot separation (ell) = " << coop_fp.ell << " m" << std::endl;
     coop_fp.kp_x = 0.4;  coop_fp.kp_y = 0.4;
     coop_fp.kd_x = 0.3;  coop_fp.kd_y = 0.3;
-    coop_fp.ki_x = 0.1; coop_fp.ki_y = 0.1;
+    coop_fp.ki_x = 0.02; coop_fp.ki_y = 0.01;
     coop_fp.da_x = 0.20; coop_fp.da_y = 0.10;
 
     ofp_da_x_ = coop_fp.da_x;
@@ -799,7 +787,7 @@ WalkingManager::update(
     auto end_hac = std::chrono::system_clock::now();
 
     // Print HAC info
-    if ((t_msec_ % 1000 == 0) && verbose_coop_) {
+    if ((t_msec_ % 1000 == 0) && coop_planner_ptr_->isVerbosePlan()) {
         std::cout << "[HAC] f_l_W = " << hac_f_l_W.transpose()
                 << "  eh = " << hac_ptr_->getEh().transpose() << "\n";
     }
@@ -842,20 +830,20 @@ WalkingManager::update(
     bool coop_planner_ran = false;
 
     if (!coop_walking_triggered_ &&
-        walking_data_.getWalkingState() == WalkingState::Standing && //true)
-        hac_ptr_->isEhAboveThreshold())
+        walking_data_.getWalkingState() == WalkingState::Standing &&
+        walkingRequested())
     {
         std::cout << "[COOP] Walking triggered at t=" << t_msec_
-                << " eh=" << hac_ptr_->getEh().transpose() << "\n";
+                << " eh=" << hac_ptr_->getEh().transpose()
+                << " rc_cmd=(" << remote_cmd_.vx << ", " << remote_cmd_.vy
+                << ", " << remote_cmd_.omega << ")\n";
         
         const labrob::SE3 T_l(T_lsole.rotation(), T_lsole.translation());
         const labrob::SE3 T_r(T_rsole.rotation(), T_rsole.translation());
 
-        // Initialize planner on current pose
+        // Initialize planner on current pose (also resets the PID integral)
         const labrob::Foot init_sf = walking_data_.footstep_plan.front().getFeetPlacement().getSupportFoot();
         coop_planner_ptr_->init(T_l, T_r, init_sf);
-        coop_planner_ptr_->resetIntegral();
-        integral_eh_.setZero();
 
         // Reset LIP state at current measured value
         des_LipState = kf_LipState;
@@ -882,11 +870,7 @@ WalkingManager::update(
 
             // Pre-filling: plan F footsteps based on current e_h
             auto result = coop_planner_ptr_->computeNextSteps(
-                T_l, T_r, init_sf,
-                hac_ptr_->getEh(), hac_ptr_->getEhDot(),
-                hac_ptr_->getLeftHandPos(), hac_ptr_->getRightHandPos(),
-                R_F_hac_, controller_timestep_msec_ * 0.001
-            );
+                T_l, T_r, init_sf, R_F_hac_, makePlannerInput());
             auto pre_steps = coop_planner_ptr_->buildDequeElements(result);
 
             // End coop planner timer
@@ -899,18 +883,10 @@ WalkingManager::update(
             const double pre_yaw0 = std::atan2(pre_anchor.rotation()(1, 0), pre_anchor.rotation()(0, 0));
             logOfpSnapshot(t_msec_, result, pre_p0, pre_yaw0);
 
-            // Print info
-            if (verbose_coop_) {
-
-                // Show first plan
-                std::cout << "First QP solution:\n";
-                showPlan(result);
-
-                // Show deque at first trigger before inserting presteps
-                std::cout << "[DEQUE at trigger before inserting pre-steps] size=" << walking_data_.footstep_plan.size() << "\n";
-                showDeque(walking_data_);
-                
-            }
+            coop_planner_ptr_->printPlan(result, "First QP solution:");
+            coop_planner_ptr_->printDeque(walking_data_.footstep_plan,
+                "[DEQUE at trigger before inserting pre-steps]", t_msec_,
+                walking_data_.getWalkingState(), T_l.translation(), T_r.translation());
 
             // Update deque after pre-filling
             for (size_t i = 1; i < pre_steps.size(); ++i)
@@ -919,14 +895,10 @@ WalkingManager::update(
             prev_support_foot_ = init_sf;
             coop_walking_triggered_ = true;
             coop_walking_active_    = true;
-            
-            // Print info
-            if (verbose_coop_) {
-                // Show deque after pre-filling
-                std::cout << "[DEQUE at trigger after pre-filling] size=" << walking_data_.footstep_plan.size() << "\n";
-                showDeque(walking_data_);
 
-            }
+            coop_planner_ptr_->printDeque(walking_data_.footstep_plan,
+                "[DEQUE at trigger after pre-filling]", t_msec_,
+                walking_data_.getWalkingState(), T_l.translation(), T_r.translation());
         }
     }
 
@@ -954,12 +926,7 @@ WalkingManager::update(
 
         if (support_switched) {
             waiting_for_rolling_ = true;   // armed, waiting for landing
-            
-            // Print
-            if (verbose_coop_) {
-                std::cout << "Support foot switched to " << (curr_sf == Foot::LEFT ? "LEFT" : "RIGHT") << " at t=" << t_msec_ << "\n";
-                std::cout << "Waiting for rolling ..." << "\n";
-            }
+            coop_planner_ptr_->printSupportSwitch(curr_sf, t_msec_);
         }
 
 
@@ -975,19 +942,21 @@ WalkingManager::update(
 
             if (new_support_z < 0.015) {
                 waiting_for_rolling_ = false;
+                coop_planner_ptr_->printRollingStart();
 
-                // Print
-                if (verbose_coop_) {
-                    std::cout << "Foot landed and rolling started" << "\n";
-                }
-                
 
                 // Check that deque has more than one element
                 if (walking_data_.footstep_plan.size() < 2) {
                     std::cerr << "[WARN] stopWalkingCoop: deque too short, skipping rolling\n";
                 } else {
 
-                    if (hac_ptr_->stoppingRequested()) {
+                    // Stop criterion: HAC in cooperative mode, idle command in remote control
+                    const bool stop_requested =
+                        (planner_mode_ == labrob::PLANNER_MODE::COOPERATIVE &&
+                         hac_ptr_->stoppingRequested()) ||
+                        (planner_mode_ == labrob::PLANNER_MODE::REMOTE_CONTROL &&
+                         remoteStopRequested());
+                    if (stop_requested) {
                         std::cout << "Stopping requested!" << std::endl;
 
                         
@@ -1012,10 +981,18 @@ WalkingManager::update(
 
                         walking_data_.stopWalkingCoop(T_l_anchor, T_r_anchor, curr_sf);
                         coop_walking_active_ = false;
+
+                        // Final stop: no more replans until the next walk, so the
+                        // integral has already shaped all the remaining steps.
+                        // Reset it so the next walk does not start with a stale value.
+                        coop_planner_ptr_->resetIntegral();
                         coop_walking_triggered_ = false;
                     
                     } else {
-                        integral_eh_ = coop_planner_ptr_->updateErrorIntegral(hac_ptr_->getEh(), controller_timestep_msec_ * 0.001);
+                        // PID integral on e_h: only meaningful in cooperative mode
+                        if (planner_mode_ == labrob::PLANNER_MODE::COOPERATIVE) {
+                            coop_planner_ptr_->updateErrorIntegral(hac_ptr_->getEh());
+                        }
 
                         // Read planned position from last stored element (SS, deque[1])
                         const auto& last_ss = walking_data_.footstep_plan[1];
@@ -1037,11 +1014,7 @@ WalkingManager::update(
                         start_coop_planner = std::chrono::system_clock::now();
 
                         auto result = coop_planner_ptr_->computeNextSteps(
-                            T_l_anchor, T_r_anchor, curr_sf,
-                            hac_ptr_->getEh(), hac_ptr_->getEhDot(),
-                            hac_ptr_->getLeftHandPos(), hac_ptr_->getRightHandPos(),
-                            R_F_hac_, controller_timestep_msec_ * 0.001
-                        );
+                            T_l_anchor, T_r_anchor, curr_sf, R_F_hac_, makePlannerInput());
                         auto new_steps = coop_planner_ptr_->buildDequeElements(result);
 
                         // Log snapshot for offline animation (scripts/plot_joint_data2.py)
@@ -1050,33 +1023,12 @@ WalkingManager::update(
                         const double rolling_yaw0 = std::atan2(rolling_anchor.rotation()(1, 0), rolling_anchor.rotation()(0, 0));
                         logOfpSnapshot(t_msec_, result, rolling_p0, rolling_yaw0);
 
-                        // Print
-                        if (verbose_coop_) {
-                            
-                            // Show regular plan
-                            std::cout << "[COOP PLANNER] t=" << t_msec_
-                                    << " sf=" << (curr_sf == Foot::LEFT ? "L" : "R")
-                                    << " eh=" << hac_ptr_->getEh().transpose()
-                                    << " dp=" << coop_planner_ptr_->getLastDeltaP().transpose()
-                                    << " dth=" << coop_planner_ptr_->getLastDeltaTheta()*180/M_PI << "deg\n";
+                        coop_planner_ptr_->printRollingInfo(t_msec_, curr_sf, hac_ptr_->getEh());
+                        coop_planner_ptr_->printPlan(result, "Regular QP solution:");
+                        coop_planner_ptr_->printDeque(walking_data_.footstep_plan,
+                            "[DEQUE STATE]", t_msec_, walking_data_.getWalkingState(),
+                            T_lsole.translation(), T_rsole.translation());
 
-                            std::cout << "Regular QP solution:\n";
-                            showPlan(result);
-                            
-
-                            
-                            // Visualize deque before rolling
-                            std::cout << "[DEQUE STATE] t=" << t_msec_
-                                    << " ws=" << static_cast<int>(walking_data_.getWalkingState())
-                                    << " deque=" << walking_data_.footstep_plan.size()
-                                    << " current_lsole=" << T_lsole.translation().transpose()
-                                    << " current_rsole=" << T_rsole.translation().transpose() << "\n";
-                            showDeque(walking_data_);
-
-                        }
-                        
-                        
-                    
                         // Rolling: keep only current front (first DS-SS pair) and replace the rest
                         while (walking_data_.footstep_plan.size() > 2)
                             walking_data_.footstep_plan.pop_back();
@@ -1087,20 +1039,11 @@ WalkingManager::update(
                         // End coop planner timer
                         end_coop_planner = std::chrono::system_clock::now();
                         coop_planner_ran = true;
-                        
-                        // Print info
-                        if (verbose_coop_) {
 
-                            // Visualize deque after rolling
-                            std::cout << "[DEQUE STATE AFTER ROLLING] t=" << t_msec_
-                                    << " ws=" << static_cast<int>(walking_data_.getWalkingState())
-                                    << " deque=" << walking_data_.footstep_plan.size()
-                                    << " lsole_z=" << T_lsole_.translation().z()
-                                    << " rsole_z=" << T_rsole_.translation().z() << "\n";
-                            showDeque(walking_data_);
-                            
-                        }
-                        
+                        coop_planner_ptr_->printDeque(walking_data_.footstep_plan,
+                            "[DEQUE STATE AFTER ROLLING]", t_msec_, walking_data_.getWalkingState(),
+                            T_lsole.translation(), T_rsole.translation());
+
 
                     }
 
@@ -1149,9 +1092,9 @@ WalkingManager::update(
     current_gait_configuration.rwrist.pos = robot_data.oMf[rwrist_idx_].translation();
     current_gait_configuration.rwrist.vel = J_rwrist.topRows<3>() * qdot;
 
-    /////////////////////////////////////
+    // ==========================
     // MPC FUNCTION CALL
-    /////////////////////////////////////
+    // ==========================
 
     LIPState mpc_LipState_prec = des_LipState;
 
@@ -1333,9 +1276,9 @@ WalkingManager::update(
 
     auto end_mpc = std::chrono::system_clock::now();
 
-    /////////////////////////////////////
-    // MPC FUNCTION CALL END
-    /////////////////////////////////////
+    // ==========================
+    // END MPC FUNCTION CALL
+    // ==========================
 
     // FILL DESIRED GAIT CONFIGURATION
 
@@ -1422,11 +1365,16 @@ WalkingManager::update(
     // torso task
     double left_foot_yaw = std::atan2(desired_gait_configuration.lsole.pos.R(1, 0), desired_gait_configuration.lsole.pos.R(0, 0));
     double right_foot_yaw = std::atan2(desired_gait_configuration.rsole.pos.R(1, 0), desired_gait_configuration.rsole.pos.R(0, 0));
-    
-    desired_gait_configuration.torso.pos = Rz((left_foot_yaw + right_foot_yaw) / 2.0) * R_tilt_torso_;
+
+    // Circular mean of the two foot yaws (average of unit vectors): the plain
+    // (yaw_l + yaw_r)/2 breaks across +-pi, e.g. +179 deg and -179 deg would
+    // give 0 deg instead of 180 deg, asking the torso for a half turn.
+    const double mid_foot_yaw = std::atan2(std::sin(left_foot_yaw) + std::sin(right_foot_yaw),
+                                           std::cos(left_foot_yaw) + std::cos(right_foot_yaw));
+    desired_gait_configuration.torso.pos  = Rz(mid_foot_yaw);
+    desired_gait_configuration.pelvis.pos = Rz(mid_foot_yaw);
     desired_gait_configuration.torso.vel = (desired_gait_configuration.lsole.vel.tail(3) + desired_gait_configuration.rsole.vel.tail(3)) / 2.0;
     desired_gait_configuration.torso.acc = (desired_gait_configuration.lsole.acc.tail(3) + desired_gait_configuration.rsole.acc.tail(3)) / 2.0;
-    desired_gait_configuration.pelvis.pos = Rz((left_foot_yaw + right_foot_yaw) / 2.0) * R_tilt_pelvis_;
     desired_gait_configuration.pelvis.vel = (desired_gait_configuration.lsole.vel.tail(3) + desired_gait_configuration.rsole.vel.tail(3)) / 2.0;
     desired_gait_configuration.pelvis.acc = (desired_gait_configuration.lsole.acc.tail(3) + desired_gait_configuration.rsole.acc.tail(3)) / 2.0;
 
@@ -1480,25 +1428,9 @@ WalkingManager::update(
     desired_gait_configuration.rwrist.vel = hac_ptr_->getRightHandVelRef();
     desired_gait_configuration.rwrist.acc.setZero();
 
-
-    /////////////////////////////////////
-    // START WHOLE BODY CONTROLLER FUNCTION CALL
-    /////////////////////////////////////
-
-        // Print WBC input
-    if ((t_msec_ % 100 == 0) && verbose_coop_) {
-        std::cout << "[WBC INPUT] t=" << t_msec_
-          << " des_lsole=" << desired_gait_configuration.lsole.pos.p.transpose()
-          << " des_rsole=" << desired_gait_configuration.rsole.pos.p.transpose()
-          << " des_rwrist=" << desired_gait_configuration.rwrist.pos.transpose()
-          << " des_CoM=" << desired_gait_configuration.com.pos.transpose()
-          << "\n";
-    }
-
-
-    /////////////////////////////////////
+    // ====================================================
     // CONTACT WRENCH DISTRIBUTION (ZMP -> foot wrenches)
-    /////////////////////////////////////
+    // ====================================================
 
     // Desired total contact force consistent with the CoM reference:
     //   m p_c_ddot = F_contact + F_hands + m g   ->   F_contact = m (p_c_ddot - g) - F_hands
@@ -1525,6 +1457,24 @@ WalkingManager::update(
             zmp_distributor_ptr_->get_right_wrench());
     } else {
         whole_body_controller_ptr_->clear_desired_foot_wrenches();
+    }
+
+    // ====================================================
+    // END CONTACT WRENCH DISTRIBUTION (ZMP -> foot wrenches)
+    // ====================================================
+
+    // ====================================================
+    // START WHOLE BODY CONTROLLER FUNCTION CALL
+    // ====================================================
+
+        // Print WBC input
+    if ((t_msec_ % 100 == 0) && coop_planner_ptr_->isVerbosePlan()) {
+        std::cout << "[WBC INPUT] t=" << t_msec_
+          << " des_lsole=" << desired_gait_configuration.lsole.pos.p.transpose()
+          << " des_rsole=" << desired_gait_configuration.rsole.pos.p.transpose()
+          << " des_rwrist=" << desired_gait_configuration.rwrist.pos.transpose()
+          << " des_CoM=" << desired_gait_configuration.com.pos.transpose()
+          << "\n";
     }
 
     auto start_wbc = std::chrono::system_clock::now();
@@ -1555,9 +1505,9 @@ WalkingManager::update(
     // int wbc_status = whole_body_controller_ptr_->wbc_solver_status();
     // std::cout << "[WBC] status = " << wbc_status << std::endl;
 
-    /////////////////////////////////////
+    // ====================================================
     // END WHOLE BODY CONTROLLER FUNCTION CALL
-    /////////////////////////////////////
+    // ====================================================
 
     // =========================================================================
     // WristForceEstimator — AFTER the WBC, use torques of the current torques
@@ -1621,7 +1571,7 @@ WalkingManager::update(
 
     
     // Print estimated wrist forces
-    if ((t_msec_ % 500 == 0) && verbose_coop_ && isObserverActive) 
+    if ((t_msec_ % 500 == 0) && coop_planner_ptr_->isVerbosePlan() && isObserverActive) 
     {
         std::cout << "[WRIST FORCE] left: " << estimated_force_wrist.head<3>().transpose() << "\n";
         std::cout << "[WRIST FORCE] right:  " << estimated_force_wrist.tail<3>().transpose()  << "\n";
@@ -2005,38 +1955,91 @@ void WalkingManager::updateHACLocalFrame() {
     v_F.z() = 0;//0.5 * (v_lsole_.z() + v_rsole_.z());
     
     
-    Eigen::Matrix3d R_F;
+    // Orientation of F: frozen at the yaw of the support foot measured at the
+    // last support switch. It is updated ONLY at a switch and kept constant
+    // otherwise, so the HAC state and the planner always see the same frame
+    // between two switches. The switch is taken as soon as the new support
+    // foot has landed (same condition as the coop rolling replan, which runs
+    // later in the same tick and therefore already uses the new frame).
     const WalkingState ws = walking_data_.getWalkingState();
-    if ((ws == WalkingState::SingleSupport ||
-         ws == WalkingState::Starting      ||
-         ws == WalkingState::Stopping)     &&
-        !walking_data_.footstep_plan.empty())
+    if (ws != WalkingState::Standing && !walking_data_.footstep_plan.empty())
     {
         const Foot sf = walking_data_.footstep_plan.front()
                             .getFeetPlacement().getSupportFoot();
-        const Eigen::Matrix3d R_sf = (sf == Foot::LEFT) ? T_lsole_.rotation()
-                                                         : T_rsole_.rotation();
-        // Yaw-only approximation of the support foot orientation (atan2 is
-        // continuous, unlike Eigen::eulerAngles which can flip by +-pi).
-        const double yaw_sf = std::atan2(R_sf(1, 0), R_sf(0, 0));
-        const Eigen::Matrix3d R_sf_yaw = Rz(yaw_sf);
+        const pinocchio::SE3& T_sf = (sf == Foot::LEFT) ? T_lsole_ : T_rsole_;
+        const bool sf_landed = T_sf.translation().z() < 0.015;
 
-        if (sf != hac_last_support_foot_) {
+        if (sf != hac_last_support_foot_ && sf_landed) {
+            const Eigen::Matrix3d R_sf = T_sf.rotation();
+            // Yaw-only approximation of the support foot orientation (atan2 is
+            // continuous, unlike Eigen::eulerAngles which can flip by +-pi).
+            const double yaw_sf = std::atan2(R_sf(1, 0), R_sf(0, 0));
+            const Eigen::Matrix3d R_sf_yaw = Rz(yaw_sf);
+
             hac_ptr_->onSupportSwitch(p_F, R_sf_yaw);
             hac_last_support_foot_ = sf;
+            R_F_hac_ = R_sf_yaw;   // freeze until the next switch
         }
-        R_F = R_sf_yaw;
-    } else {
-        const Eigen::Matrix3d& R_lsole = T_lsole_.rotation();
-        const double yaw_lsole = std::atan2(R_lsole(1, 0), R_lsole(0, 0));
-        R_F = Rz(yaw_lsole);
     }
 
     p_F_hac_ = p_F;
-    R_F_hac_ = R_F;
     v_F_hac_ = v_F;
-    
-    
+
+
+}
+
+labrob::FootstepPlannerCoop::PlannerInput
+WalkingManager::makePlannerInput() const
+{
+    using FP = labrob::FootstepPlannerCoop;
+
+    switch (planner_mode_) {
+        case labrob::PLANNER_MODE::COOPERATIVE:
+            return FP::CoopInput{
+                hac_ptr_->getEh(), hac_ptr_->getEhDot(),
+                hac_ptr_->getLeftHandPos(), hac_ptr_->getRightHandPos()
+            };
+        case labrob::PLANNER_MODE::REMOTE_CONTROL:
+            return remote_cmd_;
+        case labrob::PLANNER_MODE::NONE:
+        case labrob::PLANNER_MODE::OFFLINE:
+        default:
+            return FP::NoInput{};
+    }
+}
+
+bool WalkingManager::walkingRequested() const
+{
+    switch (planner_mode_) {
+        case labrob::PLANNER_MODE::COOPERATIVE:
+            return hac_ptr_->isEhAboveThreshold();
+        case labrob::PLANNER_MODE::REMOTE_CONTROL:
+            // Any non-zero command (translation or rotation) starts walking
+            return remote_cmd_.vx != 0.0 || remote_cmd_.vy != 0.0 || remote_cmd_.omega != 0.0;
+        default:
+            return false;
+    }
+}
+
+bool WalkingManager::remoteStopRequested()
+{
+    // Null command <=> no key pressed (keyboardToCommand maps no keys to zero),
+    // and it also covers commands given directly with setRemoteCommand()
+    const bool idle = remote_cmd_.vx == 0.0 && remote_cmd_.vy == 0.0 && remote_cmd_.omega == 0.0;
+
+    if (!idle) {
+        rc_idle_counter_ = 0;
+        return false;
+    }
+
+    ++rc_idle_counter_;
+    std::cout << "[REMOTE] idle counter: " << rc_idle_counter_ << "\n";
+
+    if (rc_idle_counter_ > rc_idle_limit_) {
+        rc_idle_counter_ = 0;
+        return true;
+    }
+    return false;
 }
 
 void WalkingManager::logOfpSnapshot(
@@ -2053,40 +2056,6 @@ void WalkingManager::logOfpSnapshot(
         result.support_foot_start == labrob::Foot::LEFT ? 0 : 1);
     ofp_snapshot_p0_log_.push_back(p0);
     ofp_snapshot_yaw0_log_.push_back(yaw0);
-}
-
-void WalkingManager::showPlan(const labrob::FootstepPlannerCoop::QP2DResult res) {
-    for (int j = 0; j < res.F; ++j) {
-            const Eigen::Vector2d pos = res.getFootPos2D(j);
-            const std::string sf = (res.getSwingFoot(j) == Foot::LEFT) ? "L" : "R";
-            std::cout << "  step[" << j << "] swing=" << sf
-                    << " xy=(" << pos.x() << ", " << pos.y() << ")\n";
-        }
-}
-
-
-void WalkingManager::showDeque(const labrob::WalkingData wd) {
-
-    for (size_t k = 0; k < wd.footstep_plan.size(); ++k) {
-            const auto& e = wd.footstep_plan[k];
-            const auto& fp = e.getFeetPlacement();
-            const std::string ws =
-                e.getWalkingState() == WalkingState::Standing      ? "STA" :
-                e.getWalkingState() == WalkingState::Starting      ? "STR" :
-                e.getWalkingState() == WalkingState::DoubleSupport ? "DS"  :
-                e.getWalkingState() == WalkingState::SingleSupport ? "SS"  : "?";
-            std::cout << "  [" << k << "] " << ws
-                    << " sup=" << (fp.getSupportFoot()==Foot::LEFT?"L":"R")
-                    << " dur=" << e.getDuration() << "ms"
-                    << " lsole_pos=" << fp.getLeftFootConfiguration().p.x() << " " 
-                        << fp.getLeftFootConfiguration().p.y() << " " 
-                        << fp.getLeftFootConfiguration().p.z()
-                    << " rsole_pos=" << fp.getRightFootConfiguration().p.x() << " " 
-                        << fp.getRightFootConfiguration().p.y() << " " 
-                        << fp.getRightFootConfiguration().p.z()
-                    << "\n";
-    }
-    
 }
 
 // Compute friction cone ratios for each of the corner of both soles

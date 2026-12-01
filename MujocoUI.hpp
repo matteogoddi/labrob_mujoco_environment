@@ -50,6 +50,11 @@ class MujocoUI {
     return glfwWindowShouldClose(window_);
   }
 
+  // Key state (GLFW_KEY_*), as of the last glfwPollEvents() in render()
+  bool isKeyPressed(int key) const {
+    return glfwGetKey(window_, key) == GLFW_PRESS;
+  }
+
   // mouse button callback
   void onMouseButton(GLFWwindow* window, int button, int act, int mods) {
     // update button state

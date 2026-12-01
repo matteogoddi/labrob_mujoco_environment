@@ -1,8 +1,12 @@
 #ifndef LABROB_FOOTSTEP_PLANNER_COOP_HPP
 #define LABROB_FOOTSTEP_PLANNER_COOP_HPP
 
-#include <vector>
+#include <cstdint>
+#include <deque>
 #include <memory>
+#include <string>
+#include <variant>
+#include <vector>
 
 #include <Eigen/Core>
 
@@ -34,6 +38,14 @@ namespace labrob {
  * Output: vettore di FootstepPlanElement (coppie DS+SS) da
  * push_back nel deque di WalkingData.
  */
+
+enum class PLANNER_MODE {
+    NONE,
+    OFFLINE, // TODO
+    COOPERATIVE,
+    REMOTE_CONTROL
+};
+
 class FootstepPlannerCoop {
  public:
 
@@ -63,6 +75,12 @@ class FootstepPlannerCoop {
 
     // Dead-band su ||r_l^xy - r_r^xy|| sotto cui congelare Delta_theta [m]
     double transportation_axis_deadband = 0.01;
+
+    // [REMOTE_CONTROL] Frazione del box cinematico usata dalla velocità massima
+    // (vx_max = margin * da_x / (2 T_step), idem per y), in (0, 1]
+    double rc_vel_margin = 0.8;
+    // [REMOTE_CONTROL] Velocità di yaw massima [rad/s]
+    double rc_omega_max  = 0.13;
   };
 
   explicit FootstepPlannerCoop(const Params& params);
@@ -106,12 +124,50 @@ class FootstepPlannerCoop {
       labrob::Foot support_foot
   );
 
+  // ------------------------------------------------------------
+  //  Input del planner, uno per modalità.
+  //  computeNextSteps riceve un PlannerInput e, tramite std::visit,
+  //  ne ricava lo StepReference (Delta_p, Delta_theta) usato dal QP.
+  //  Aggiungere un tipo a PlannerInput senza il relativo overload di
+  //  computeReference è un errore di compilazione.
+  // ------------------------------------------------------------
+
+  /** Riferimento nominale del passo: l'unico ingresso del QP che dipende dalla modalità. */
+  struct StepReference {
+    Eigen::Vector2d delta_p = Eigen::Vector2d::Zero();  ///< spostamento nominale [m, frame F]
+    double          delta_theta = 0.0;                  ///< rotazione nominale [rad]
+  };
+
+  /** COOPERATIVE: errori e proiezioni a terra delle mani (frame F, xy), da HAC. */
+  struct CoopInput {
+    Eigen::Vector2d e_h, e_h_dot;
+    Eigen::Vector2d r_l_F_xy, r_r_F_xy;
+  };
+
+  /** REMOTE_CONTROL: comando di velocità omnidirezionale nel frame F (x avanti, y sinistra). */
+  struct RemoteControlInput {
+    double vx = 0.0;                        ///< velocità sagittale [m/s]
+    double vy = 0.0;                        ///< velocità laterale [m/s]
+    double omega = 0.0;                     ///< velocità di yaw [rad/s], positiva antioraria
+  };
+
+  /** [REMOTE_CONTROL] Velocità massime compatibili con il box cinematico (da_x, da_y) e T_step. */
+  struct RemoteLimits {
+    double vx_max, vy_max, omega_max;
+  };
+  RemoteLimits getRemoteLimits() const;
+
+  /** Nessun input esterno: passo nominale (Delta_p = 0, Delta_theta = 0). */
+  struct NoInput {};
+
+  using PlannerInput = std::variant<NoInput, CoopInput, RemoteControlInput>;
+
   /**
-  * Update integral of the error at every tick
+  * [COOPERATIVE] Aggiorna l'integrale di e_h. Da chiamare una volta per
+  * ripianificazione (un passo): l'intervallo di integrazione è T_step.
   */
   Eigen::Vector2d updateErrorIntegral(
-    const Eigen::Vector2d& e_h,
-    double dt
+    const Eigen::Vector2d& e_h
   );
 
   /**
@@ -126,24 +182,17 @@ class FootstepPlannerCoop {
    *
    * @param T_lsole    Posa misurata piede sinistro (da FK / MuJoCo)
    * @param T_rsole    Posa misurata piede destro (da FK / MuJoCo)
-   * @param e_h        Errore medio mani [frame F, xy] da HAC::getEh()
-   * @param e_h_dot    Derivata di e_h [frame F, xy] da HAC::getEhDot()
-   * @param r_l_F_xy   Proiezione a terra mano sinistra nel frame F
-   * @param r_r_F_xy   Proiezione a terra mano destra nel frame F
+   * @param support_foot Piede di supporto corrente
    * @param R_F        Orientazione del frame F rispetto al world frame
-   * @param dt         Timestep del controllore [s], per aggiornare l'integrale
-   * @return           Vettore di 2*F FootstepPlanElement da push_back nel deque
+   * @param input      Input specifico della modalità (CoopInput, RemoteControlInput, NoInput)
+   * @return           Soluzione 2D del QP, da passare a buildDequeElements
    */
     QP2DResult computeNextSteps(
       const labrob::SE3& T_lsole,
       const labrob::SE3& T_rsole,
       labrob::Foot support_foot,
-      const Eigen::Vector2d& e_h,
-      const Eigen::Vector2d& e_h_dot,
-      const Eigen::Vector2d& r_l_F_xy,
-      const Eigen::Vector2d& r_r_F_xy,
       const Eigen::Matrix3d& R_F,
-      double dt
+      const PlannerInput& input
     );
 
     /**
@@ -156,18 +205,50 @@ class FootstepPlannerCoop {
 
   /**
    * Reset dell'integrale del PID.
-   * Da chiamare alla transizione Standing -> Starting.
+   * Chiamato in init() e all'arresto definitivo (ramo stoppingRequested in
+   * WalkingManager), così ogni camminata parte con integrale nullo.
    */
   void resetIntegral();
 
   Eigen::Vector2d getLastDeltaP() const { return last_delta_p_; }
   double getLastDeltaTheta() const { return delta_theta_prev_; }
 
-  
+  // --- Verbose printing (all no-op when verbose_plan_ is false) ---
+
+  void setVerbosePlan(bool v) { verbose_plan_ = v; }
+  bool isVerbosePlan() const { return verbose_plan_; }
+
+  /** Stampa i passi della soluzione QP. */
+  void printPlan(const QP2DResult& result, const std::string& title) const;
+
+  /** Stampa lo stato del deque con tempo, stato di walking e posizione misurata dei piedi. */
+  void printDeque(
+      const std::deque<labrob::FootstepPlanElement>& footstep_plan,
+      const std::string& title,
+      int64_t t_msec,
+      labrob::WalkingState walking_state,
+      const Eigen::Vector3d& p_lsole,
+      const Eigen::Vector3d& p_rsole
+  ) const;
+
+  /** Stampa il cambio del piede di supporto (rolling armato). */
+  void printSupportSwitch(labrob::Foot support_foot, int64_t t_msec) const;
+
+  /** Stampa l'atterraggio del piede oscillante (rolling avviato). */
+  void printRollingStart() const;
+
+  /** Stampa e_h, Delta_p e Delta_theta dell'ultima chiamata a computeNextSteps. */
+  void printRollingInfo(
+      int64_t t_msec,
+      labrob::Foot support_foot,
+      const Eigen::Vector2d& e_h
+  ) const;
 
  private:
 
   Params params_;
+
+  bool verbose_plan_ = false;          ///< abilita le stampe di piano e deque
 
   // --- Stato interno ---
 
@@ -201,19 +282,27 @@ class FootstepPlannerCoop {
   // --- Metodi privati ---
 
   /**
-   * Calcola Delta_p dal PID su e_h e aggiorna l'integrale cumulativo.
+   * Calcolo di (Delta_p, Delta_theta) per ciascuna modalità,
+   * selezionato da std::visit in computeNextSteps.
    */
-  Eigen::Vector2d computeDeltaP(
+  StepReference computeReference(const NoInput& in);
+  StepReference computeReference(const CoopInput& in);
+  StepReference computeReference(const RemoteControlInput& in);
+
+  /**
+   * [COOPERATIVE] Calcola Delta_p dal PID su e_h (integrale aggiornato da updateErrorIntegral).
+   */
+  Eigen::Vector2d computeDeltaPCoop(
       const Eigen::Vector2d& e_h,
       const Eigen::Vector2d& e_h_dot,
       const Eigen::Vector2d& integral_eh
   );
 
   /**
-   * Calcola Delta_theta come orientazione dell'asse di trasporto nel frame F.
+   * [COOPERATIVE] Calcola Delta_theta come orientazione dell'asse di trasporto nel frame F.
    * Gestisce il caso degenere (proiezioni coincidenti) e la dead-band.
    */
-  double computeDeltaTheta(
+  double computeDeltaThetaCoop(
       const Eigen::Vector2d& r_l_F_xy,
       const Eigen::Vector2d& r_r_F_xy
   );

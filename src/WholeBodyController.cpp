@@ -54,7 +54,7 @@ WholeBodyControllerParams WholeBodyControllerParams::getDefaultParams() {
   params.weight_angular_momentum = 1e-4;
   params.weight_regulation       = 1e-4;
   // Foot-wrench tracking (ZMPDistributor references), per foot ||T f - w_des||^2
-  params.weight_wrench_tracking  = 1e-4;
+  params.weight_wrench_tracking  = 1e-3;
 
   params.cmm_selection_matrix_x = 1e-1;
   params.cmm_selection_matrix_y = 1e-1;

@@ -34,6 +34,7 @@
 #include "MujocoUI.hpp"
 #include <RobotConfig.hpp>
 #include <RobotInterface.hpp>
+#include <LIPState.hpp>
 
 // ── Control-loop flags (main-thread only) ────────────────────────────────────
 bool running          = true;
@@ -46,10 +47,11 @@ bool useRobot         = false;
 bool useViz           = true;
 bool switchWalkingState = false;
 bool reactiveStanding = true;
-bool verboseCoop = false;
+bool verbosePlan = false;
 bool forward = false;
 bool lateral = false;
 bool curve = false;
+bool remoteControl = false;
 
 Eigen::VectorXd measured_joint_velocity = Eigen::VectorXd::Zero(29);
 
@@ -381,16 +383,20 @@ int main(const int argc, const char* argv[]) {
                 netInterface = argv[++i];
         } else if (a == "--no-viz") {
             useViz = false;
-        } else if (a == "--walk") {
+        } else if (a == "--coop_walk") {
             reactiveStanding = false;
+            walking_manager.setLipType(labrob::LIP_TYPE::PLIP);
         } else if (a == "--verbose") {
-            verboseCoop = true;
+            verbosePlan = true;
         } else if (useSim == true && a == "--forward") {
             forward = true;
         } else if (useSim == true && a == "--lateral") {
             lateral = true;
         } else if (useSim == true && a == "--curve") {
             curve = true;
+        } else if (a == "--remote") {
+            remoteControl = true;
+            reactiveStanding = false;   // remote control needs actual walking (implies --coop_walk)
         } else if (needInterface && netInterface.empty() && a[0] != '-') {
             netInterface = a;
         }
@@ -492,8 +498,27 @@ int main(const int argc, const char* argv[]) {
     labrob::RobotState init_robot_state = robot_state_from_mujoco(mj_model_ptr, mj_data_ptr);
     labrob::RobotState robot_state      = init_robot_state;
     walking_manager.setReactiveStanding(reactiveStanding);
-    walking_manager.setVerboseCoop(verboseCoop);
     walking_manager.init(robot_state, armatures);
+    walking_manager.setVerbosePlan(verbosePlan);
+
+    if (remoteControl) {
+        // Input source: Unitree gamepad on the real robot (works with --no-viz),
+        // viewer keyboard in simulation.
+        if (!useRobot && !useViz) {
+            std::cerr << "--remote in simulation needs the viewer (keyboard input): remove --no-viz" << std::endl;
+            return -1;
+        }
+        walking_manager.setPlannerMode(labrob::PLANNER_MODE::REMOTE_CONTROL);
+        if (useRobot) {
+            std::cout << "Remote control (Unitree gamepad):\n"
+                      << "  Up/Down    -> forward/backward, Left/Right -> left/right\n"
+                      << "  R1/R2      -> rotate counter-clockwise/clockwise\n";
+        } else {
+            std::cout << "Remote control (focus on the MuJoCo window):\n"
+                      << "  W/S -> forward/backward, A/D -> left/right\n"
+                      << "  Q/E -> rotate counter-clockwise/clockwise\n";
+        }
+    }
 
     labrob::StateEstimator state_estimator(
         walking_manager.get_robot_model(),
@@ -536,6 +561,20 @@ int main(const int argc, const char* argv[]) {
     // ── Main loop ─────────────────────────────────────────────────────────────
     while (running) {
         if (useViz && mujoco_ui_ptr->windowShouldClose()) break;
+
+        // Keyboard -> velocity command, once per rendered frame (keys are
+        // refreshed by glfwPollEvents in render()); the planner samples it at
+        // every support switch.
+        if (remoteControl && !useRobot) {
+            labrob::KeyboardInput keys;
+            keys.w   = mujoco_ui_ptr->isKeyPressed(GLFW_KEY_W);
+            keys.a   = mujoco_ui_ptr->isKeyPressed(GLFW_KEY_A);
+            keys.s   = mujoco_ui_ptr->isKeyPressed(GLFW_KEY_S);
+            keys.d   = mujoco_ui_ptr->isKeyPressed(GLFW_KEY_D);
+            keys.ccw = mujoco_ui_ptr->isKeyPressed(GLFW_KEY_Q);
+            keys.cw  = mujoco_ui_ptr->isKeyPressed(GLFW_KEY_E);
+            walking_manager.setRemoteKeyboard(keys);
+        }
 
         mjtNum simstart = mj_data_ptr->time;
         while (mj_data_ptr->time - simstart < 1.0 / framerate) {
@@ -642,6 +681,20 @@ int main(const int argc, const char* argv[]) {
                 handle_gamepad(walking_manager, state_estimator, robot_state,
                                armatures, measured_joint_pos,
                                1000.0 * mj_data_ptr->time, base_state_ready);
+
+                // Gamepad D-pad + R1/R2 -> velocity command, same mapping as
+                // the WASD/QE keyboard in simulation (sampled by the planner
+                // at every support switch).
+                if (remoteControl) {
+                    labrob::KeyboardInput keys;
+                    keys.w   = gamepad_.up.pressed;
+                    keys.s   = gamepad_.down.pressed;
+                    keys.a   = gamepad_.left.pressed;
+                    keys.d   = gamepad_.right.pressed;
+                    keys.ccw = gamepad_.R1.pressed;
+                    keys.cw  = gamepad_.R2.pressed;
+                    walking_manager.setRemoteKeyboard(keys);
+                }
             }
 
             // Log robot_state base quantities (odometry before EKF activation,
@@ -783,7 +836,7 @@ int main(const int argc, const char* argv[]) {
 
                 robot_state = robot_state_from_mujoco(mj_model_ptr, mj_data_ptr);
 
-                if (!curve && mj_data_ptr->time > 50.0) {
+                if (!curve && !remoteControl && mj_data_ptr->time > 50.0) {
                     std::cout << "Reached 50 s of simulated time, stopping..." << std::endl;
                     signalHandler(SIGINT);
                 }

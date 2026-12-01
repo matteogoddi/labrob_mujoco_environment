@@ -22,6 +22,7 @@
 #include <WristForceEstimator.hpp>
 #include <FootstepPlannerCoop.hpp>
 #include <HandAdmittanceController.hpp>
+#include <RemoteCommand.hpp>
 
 #include <QpSolver.hpp>
 #include <globals.h>
@@ -39,7 +40,29 @@ class WalkingManager {
 
 
   void setReactiveStanding(bool r) { reactive_standing_ = r;};
-  void setVerboseCoop(bool v) { verbose_coop_ = v;};
+  // Stored so that it survives a re-init() (the LIP model is rebuilt there),
+  // and forwarded to the current model if it already exists.
+  void setLipType(labrob::LIP_TYPE t) {
+    lip_type_ = t;
+    if (discrete_lip_dynamics_ptr_) discrete_lip_dynamics_ptr_->set_type(t);
+  };
+  void setPlannerMode(labrob::PLANNER_MODE m) { planner_mode_ = m; };
+  labrob::PLANNER_MODE getPlannerMode() const { return planner_mode_; };
+  // Comando di velocità (frame F) usato in PLANNER_MODE::REMOTE_CONTROL.
+  // Può essere aggiornato a ogni tick: il planner lo campiona allo switch del piede.
+  void setRemoteCommand(double vx, double vy, double omega) {
+    remote_cmd_.vx = vx;
+    remote_cmd_.vy = vy;
+    remote_cmd_.omega = omega;
+  };
+  // Come sopra, a partire dai tasti premuti (saturato ai limiti del planner).
+  // Call after init() (the planner is created there)
+  void setRemoteKeyboard(const labrob::KeyboardInput& k) {
+    remote_cmd_ = labrob::keyboardToCommand(k, coop_planner_ptr_->getRemoteLimits());
+  };
+  const labrob::FootstepPlannerCoop::RemoteControlInput& getRemoteCommand() const { return remote_cmd_; };
+  // Forwards to the coop planner: call after init() (the planner is created there)
+  void setVerbosePlan(bool v) { coop_planner_ptr_->setVerbosePlan(v); };
 
   void setHandForces(
     const Eigen::Vector3d& f_l_W,
@@ -173,8 +196,13 @@ private:
   void updateHACLocalFrame();
 
   // HELPERS //
-  void showPlan(const labrob::FootstepPlannerCoop::QP2DResult res);
-  void showDeque(const labrob::WalkingData wd);
+  // Costruisce l'input del footstep planner in base a planner_mode_
+  labrob::FootstepPlannerCoop::PlannerInput makePlannerInput() const;
+  // Condizione di avvio della camminata in base a planner_mode_
+  bool walkingRequested() const;
+  // [REMOTE_CONTROL] Stop request: null command for more than rc_idle_limit_
+  // consecutive replans. Call once per replan (support switch).
+  bool remoteStopRequested();
   void logOfpSnapshot(
     int64_t t_msec,
     const labrob::FootstepPlannerCoop::QP2DResult& result,
@@ -192,7 +220,7 @@ private:
   int64_t t_obs_msec_ = 0;
 
   // Model used by both the LIP dynamics and the IS-MPC (selected once here)
-  LIP_TYPE lip_type_ = LIP_TYPE::PLIP;
+  LIP_TYPE lip_type_ = LIP_TYPE::LIP;
   std::unique_ptr<labrob::DiscreteLIPDynamics> discrete_lip_dynamics_ptr_;
   // DCM stabilizer (holds a reference to *discrete_lip_dynamics_ptr_: declared after it)
   std::unique_ptr<labrob::Stabilizer> stabilizer_ptr_;
@@ -204,24 +232,17 @@ private:
   bool use_zmp_distributor_ = true; // false: no wrench tracking term in the WBC
   std::unique_ptr<labrob::HandAdmittanceController> hac_ptr_;
 
-  // Roll/pitch tilt of torso and pelvis measured at loop closure, with the yaw
-  // stripped off.  The orientation references are built as Rz(yaw_des) * tilt,
-  // so the WBC starts with zero orientation error instead of fighting the
-  // 1-2 deg tilt the robot physically has when standing on a real floor.
-  // Identity by default: frozen from the measurement in init() when running on
-  // the robot, left identity in simulation (the model starts upright).
-  // See init() and the torso/pelvis references in update().
-  Eigen::Matrix3d R_tilt_torso_ = Eigen::Matrix3d::Identity();
-  Eigen::Matrix3d R_tilt_pelvis_ = Eigen::Matrix3d::Identity();
 
     // Private members online planner
   std::unique_ptr<labrob::FootstepPlannerCoop> coop_planner_ptr_;
+  labrob::PLANNER_MODE planner_mode_ = labrob::PLANNER_MODE::COOPERATIVE;
+  labrob::FootstepPlannerCoop::RemoteControlInput remote_cmd_;
+  int rc_idle_counter_ = 0;   // consecutive replans with a null remote command
+  int rc_idle_limit_   = 2;   // stop when rc_idle_counter_ > rc_idle_limit_
   bool reactive_standing_ = true;
-  bool verbose_coop_ = false;
   bool coop_walking_triggered_ = false;
   bool coop_walking_active_ = false;
   labrob::Foot prev_support_foot_ = labrob::Foot::LEFT;
-  Eigen::Vector2d integral_eh_ = Eigen::Vector2d::Zero();
   int64_t coop_T_ds_ms_ = 800;   // ms DS (T_step=1400ms, ratio=0.4)
   int64_t coop_T_ss_ms_ = 4000;   // ms SS
   double  coop_step_height_ = 0.06;
