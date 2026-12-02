@@ -246,7 +246,7 @@ WalkingData::removeSteps(){
 }
 
 void
-WalkingData::startWalkingCoop(
+WalkingData::startWalkingOnline(
     const labrob::SE3& T_lsole,
     const labrob::SE3& T_rsole,
     labrob::Foot first_swing_foot,
@@ -278,7 +278,7 @@ WalkingData::startWalkingCoop(
 }
 
 void
-WalkingData::stopWalkingCoop(
+WalkingData::stopWalkingOnline(
     const labrob::SE3& T_lsole,
     const labrob::SE3& T_rsole,
     labrob::Foot support_foot
@@ -294,11 +294,17 @@ WalkingData::stopWalkingCoop(
         0,
         labrob::WalkingState::Stopping
     ));
+    // The SS kept in the deque before these elements swings the other foot,
+    // so that foot is the last one to land. Making it the support of the final
+    // Standing step means the next walk starts with the opposite foot (the
+    // trigger takes the first swing foot as the opposite of this support).
+    const labrob::Foot last_landed_foot =
+        (support_foot == labrob::Foot::LEFT) ? labrob::Foot::RIGHT : labrob::Foot::LEFT;
     footstep_plan.push_back(labrob::FootstepPlanElement(
         labrob::DoubleSupportConfiguration(
             labrob::SE3(T_lsole.rotation(), T_lsole.translation()),
             labrob::SE3(T_rsole.rotation(), T_rsole.translation()),
-            support_foot
+            last_landed_foot
         ),
         0.0,
         10000,

@@ -51,7 +51,7 @@ class WalkingData {
     const labrob::SE3& T_rsole
   );
 
-    void startWalkingCoop(
+    void startWalkingOnline(
       const labrob::SE3& T_lsole,
       const labrob::SE3& T_rsole,
       labrob::Foot first_swing_foot,
@@ -61,7 +61,7 @@ class WalkingData {
   );
 
 
-  void stopWalkingCoop(
+  void stopWalkingOnline(
     const labrob::SE3& T_lsole,
     const labrob::SE3& T_rsole,
     labrob::Foot support_foot

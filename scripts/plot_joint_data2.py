@@ -461,7 +461,11 @@ if __name__ == '__main__':
     execution_time_wbc = _load1d('execution_time_wbc.txt')
     execution_time_res_obs = _load1d('execution_time_res_obs.txt')
     execution_time_hac = _load1d('execution_time_hac.txt')
-    execution_time_coop_planner = _load1d('execution_time_coop_planner.txt')
+    # Fallback to the pre-rename file name for logs recorded before the planner was renamed
+    execution_time_footstep_planner = _load1d(
+        'execution_time_footstep_planner.txt'
+        if os.path.exists(folder + '/execution_time_footstep_planner.txt')
+        else 'execution_time_coop_planner.txt')
     execution_time_update = _load1d('execution_time_update.txt')
 
     odometry_base_position = _load('odom_pos.txt', 3)
@@ -3560,7 +3564,7 @@ if __name__ == '__main__':
         'WBC': execution_time_wbc,
         'RB-WO': execution_time_res_obs,
         'HAC': execution_time_hac,
-        'COOP_PLANNER': execution_time_coop_planner,
+        'FOOTSTEP_PLANNER': execution_time_footstep_planner,
         'Update': execution_time_update
     }
 
@@ -3599,7 +3603,7 @@ if __name__ == '__main__':
         execution_time_wbc +
         execution_time_res_obs +
         execution_time_hac +
-        execution_time_coop_planner
+        execution_time_footstep_planner
     )
     fig, ax = plt.subplots(figsize=(7, 4))
     ax.plot(

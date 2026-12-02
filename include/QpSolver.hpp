@@ -73,7 +73,7 @@ class QpSolver {
     std::iota(idxs_sg_.begin(), idxs_sg_.end(), 0);
     // Quadratic penalty on inequality-constraint violation (soft-constraint slack).
     // Small (default 1e-6) lets constraints be nearly-hard-but-always-feasible for
-    // solvers that need robustness to infeasibility (WBC, ISMPC, FootstepPlannerCoop);
+    // solvers that need robustness to infeasibility (WBC, ISMPC, FootstepPlanner);
     // pass a large value to make a constraint effectively rigid (e.g. WristForceEstimator).
     Zl_ = std::vector<double>(num_inequality_constraints, inequality_slack_weight);
     Zu_ = std::vector<double>(num_inequality_constraints, inequality_slack_weight);

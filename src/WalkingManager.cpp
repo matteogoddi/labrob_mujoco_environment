@@ -158,7 +158,7 @@ WalkingManager::init(const labrob::RobotState& initial_robot_state,
     for (const char* name : {
         "execution_time_wbc", "execution_time_mpc",
         "execution_time_ekf", "execution_time_kf", "execution_time_update",
-        "execution_time_res_obs", "execution_time_hac", "execution_time_coop_planner",
+        "execution_time_res_obs", "execution_time_hac", "execution_time_footstep_planner",
         "residual_vector_norm", "wbc_friction_coefficient", "zmp_box_yaw", "walking_state",
         "zmpd_alpha",
         "friction_cone_ratio_left_x_fl", "friction_cone_ratio_left_x_fr", "friction_cone_ratio_left_x_bl", "friction_cone_ratio_left_x_br",
@@ -411,27 +411,27 @@ WalkingManager::init(const labrob::RobotState& initial_robot_state,
 
 
     // ONLINE PLANNER INIT
-    labrob::FootstepPlannerCoop::Params coop_fp;
-    coop_fp.F                    = 4;
-    coop_fp.T_step_ms            = 2000.0;
-    coop_fp.double_support_ratio = 0.7; // 0.4;
-    coop_fp.step_height          = 0.04; // 0.06;
+    labrob::FootstepPlanner::Params fp_params;
+    fp_params.F                    = 4;
+    fp_params.T_step_ms            = 2000.0;
+    fp_params.double_support_ratio = 0.7; // 0.4;
+    fp_params.step_height          = 0.04; // 0.06;
     // Calcola ell dalla posizione iniziale misurata
     const double foot_separation = std::abs( T_lsole_init.translation().y() - T_rsole_init.translation().y());  // ≈ 0.276m
-    // coop_fp.ell = foot_separation;
-    coop_fp.ell = 0.16;//0.23;
-    std::cout << "Initial foot separation (ell) = " << coop_fp.ell << " m" << std::endl;
-    coop_fp.kp_x = 0.4;  coop_fp.kp_y = 0.4;
-    coop_fp.kd_x = 0.3;  coop_fp.kd_y = 0.3;
-    coop_fp.ki_x = 0.02; coop_fp.ki_y = 0.01;
-    coop_fp.da_x = 0.20; coop_fp.da_y = 0.10;
+    // fp_params.ell = foot_separation;
+    fp_params.ell = 0.16;//0.23;
+    std::cout << "Initial foot separation (ell) = " << fp_params.ell << " m" << std::endl;
+    fp_params.kp_x = 0.4;  fp_params.kp_y = 0.4;
+    fp_params.kd_x = 0.3;  fp_params.kd_y = 0.3;
+    fp_params.ki_x = 0.02; fp_params.ki_y = 0.01;
+    fp_params.da_x = 0.20; fp_params.da_y = 0.10;
 
-    ofp_da_x_ = coop_fp.da_x;
-    ofp_da_y_ = coop_fp.da_y;
-    ofp_ell_  = coop_fp.ell;
+    ofp_da_x_ = fp_params.da_x;
+    ofp_da_y_ = fp_params.da_y;
+    ofp_ell_  = fp_params.ell;
 
-    coop_planner_ptr_ = std::make_unique<labrob::FootstepPlannerCoop>(coop_fp);
-    coop_planner_ptr_->init(
+    footstep_planner_ptr_ = std::make_unique<labrob::FootstepPlanner>(fp_params);
+    footstep_planner_ptr_->init(
         labrob::SE3(T_lsole_init.rotation(), T_lsole_init.translation()),
         labrob::SE3(T_rsole_init.rotation(), T_rsole_init.translation()),
         labrob::Foot::LEFT
@@ -787,7 +787,7 @@ WalkingManager::update(
     auto end_hac = std::chrono::system_clock::now();
 
     // Print HAC info
-    if ((t_msec_ % 1000 == 0) && coop_planner_ptr_->isVerbosePlan()) {
+    if ((t_msec_ % 1000 == 0) && footstep_planner_ptr_->isVerbosePlan()) {
         std::cout << "[HAC] f_l_W = " << hac_f_l_W.transpose()
                 << "  eh = " << hac_ptr_->getEh().transpose() << "\n";
     }
@@ -821,19 +821,19 @@ WalkingManager::update(
 
 
     // =========================================================
-    // COOP WALKING STANDING --> WALKING transition
+    // ONLINE WALKING STANDING --> WALKING transition
     // =========================================================
 
-    // Declare coop planner timer placeholders
-    std::chrono::time_point<std::chrono::system_clock> start_coop_planner;
-    std::chrono::time_point<std::chrono::system_clock> end_coop_planner;
-    bool coop_planner_ran = false;
+    // Declare footstep planner timer placeholders
+    std::chrono::time_point<std::chrono::system_clock> start_footstep_planner;
+    std::chrono::time_point<std::chrono::system_clock> end_footstep_planner;
+    bool footstep_planner_ran = false;
 
-    if (!coop_walking_triggered_ &&
+    if (!online_walking_triggered_ &&
         walking_data_.getWalkingState() == WalkingState::Standing &&
         walkingRequested())
     {
-        std::cout << "[COOP] Walking triggered at t=" << t_msec_
+        std::cout << "[FOOTSTEP PLANNER] Walking triggered at t=" << t_msec_
                 << " eh=" << hac_ptr_->getEh().transpose()
                 << " rc_cmd=(" << remote_cmd_.vx << ", " << remote_cmd_.vy
                 << ", " << remote_cmd_.omega << ")\n";
@@ -843,39 +843,39 @@ WalkingManager::update(
 
         // Initialize planner on current pose (also resets the PID integral)
         const labrob::Foot init_sf = walking_data_.footstep_plan.front().getFeetPlacement().getSupportFoot();
-        coop_planner_ptr_->init(T_l, T_r, init_sf);
+        footstep_planner_ptr_->init(T_l, T_r, init_sf);
 
         // Reset LIP state at current measured value
         des_LipState = kf_LipState;
 
          // Standing --> Walking transition: remove infinite standing step, reset t0, pre-fill deque
         if (reactive_standing_) {
-            std::cout << "[COOP PLANNER] Reactive standing: keeping infinite standing step\n";
+            std::cout << "[FOOTSTEP PLANNER] Reactive standing: keeping infinite standing step\n";
         } else {
 
-            std::cout << "[COOP PLANNER] Reactive walking: removing infinite standing step and resetting t0\n";
+            std::cout << "[FOOTSTEP PLANNER] Reactive walking: removing infinite standing step and resetting t0\n";
             walking_data_.footstep_plan.pop_front();
             walking_data_.t0 = t_msec_;
         
         
             // Append starting sequence + plan
             const labrob::Foot first_swing_foot = (init_sf == labrob::Foot::LEFT) ? labrob::Foot::RIGHT : labrob::Foot::LEFT;
-            walking_data_.startWalkingCoop(T_l, T_r, first_swing_foot,
-                                        coop_T_ds_ms_, coop_T_ss_ms_,
-                                        coop_step_height_);
+            walking_data_.startWalkingOnline(T_l, T_r, first_swing_foot,
+                                        online_T_ds_ms_, online_T_ss_ms_,
+                                        online_step_height_);
 
             
-            // Start coop planner timer
-            start_coop_planner = std::chrono::system_clock::now();
+            // Start footstep planner timer
+            start_footstep_planner = std::chrono::system_clock::now();
 
             // Pre-filling: plan F footsteps based on current e_h
-            auto result = coop_planner_ptr_->computeNextSteps(
+            auto result = footstep_planner_ptr_->computeNextSteps(
                 T_l, T_r, init_sf, R_F_hac_, makePlannerInput());
-            auto pre_steps = coop_planner_ptr_->buildDequeElements(result);
+            auto pre_steps = footstep_planner_ptr_->buildDequeElements(result);
 
-            // End coop planner timer
-            end_coop_planner = std::chrono::system_clock::now();
-            coop_planner_ran = true;
+            // End footstep planner timer
+            end_footstep_planner = std::chrono::system_clock::now();
+            footstep_planner_ran = true;
 
             // Log snapshot for offline animation (scripts/plot_joint_data2.py)
             const labrob::SE3& pre_anchor = (init_sf == labrob::Foot::LEFT) ? T_l : T_r;
@@ -883,8 +883,8 @@ WalkingManager::update(
             const double pre_yaw0 = std::atan2(pre_anchor.rotation()(1, 0), pre_anchor.rotation()(0, 0));
             logOfpSnapshot(t_msec_, result, pre_p0, pre_yaw0);
 
-            coop_planner_ptr_->printPlan(result, "First QP solution:");
-            coop_planner_ptr_->printDeque(walking_data_.footstep_plan,
+            footstep_planner_ptr_->printPlan(result, "First QP solution:");
+            footstep_planner_ptr_->printDeque(walking_data_.footstep_plan,
                 "[DEQUE at trigger before inserting pre-steps]", t_msec_,
                 walking_data_.getWalkingState(), T_l.translation(), T_r.translation());
 
@@ -893,23 +893,23 @@ WalkingManager::update(
                 walking_data_.footstep_plan.push_back(pre_steps[i]);
 
             prev_support_foot_ = init_sf;
-            coop_walking_triggered_ = true;
-            coop_walking_active_    = true;
+            online_walking_triggered_ = true;
+            online_walking_active_    = true;
 
-            coop_planner_ptr_->printDeque(walking_data_.footstep_plan,
+            footstep_planner_ptr_->printDeque(walking_data_.footstep_plan,
                 "[DEQUE at trigger after pre-filling]", t_msec_,
                 walking_data_.getWalkingState(), T_l.translation(), T_r.translation());
         }
     }
 
     // =========================================================
-    // END COOP WALKING STANDING --> WALKING transition
+    // END ONLINE WALKING STANDING --> WALKING transition
     // =========================================================
 
     // =========================================================
-    // COOP ROLLING PLANNER — replan at every DS
+    // ONLINE ROLLING PLANNER — replan at every DS
     // =========================================================
-    if (coop_walking_active_) {
+    if (online_walking_active_) {
 
         const labrob::Foot curr_sf =
             walking_data_.footstep_plan.front().getFeetPlacement().getSupportFoot();
@@ -926,7 +926,7 @@ WalkingManager::update(
 
         if (support_switched) {
             waiting_for_rolling_ = true;   // armed, waiting for landing
-            coop_planner_ptr_->printSupportSwitch(curr_sf, t_msec_);
+            footstep_planner_ptr_->printSupportSwitch(curr_sf, t_msec_);
         }
 
 
@@ -942,12 +942,12 @@ WalkingManager::update(
 
             if (new_support_z < 0.015) {
                 waiting_for_rolling_ = false;
-                coop_planner_ptr_->printRollingStart();
+                footstep_planner_ptr_->printRollingStart();
 
 
                 // Check that deque has more than one element
                 if (walking_data_.footstep_plan.size() < 2) {
-                    std::cerr << "[WARN] stopWalkingCoop: deque too short, skipping rolling\n";
+                    std::cerr << "[WARN] stopWalkingOnline: deque too short, skipping rolling\n";
                 } else {
 
                     // Stop criterion: HAC in cooperative mode, idle command in remote control
@@ -955,7 +955,7 @@ WalkingManager::update(
                         (planner_mode_ == labrob::PLANNER_MODE::COOPERATIVE &&
                          hac_ptr_->stoppingRequested()) ||
                         (planner_mode_ == labrob::PLANNER_MODE::REMOTE_CONTROL &&
-                         remoteStopRequested());
+                         footstep_planner_ptr_->remoteStopRequested(remote_cmd_));
                     if (stop_requested) {
                         std::cout << "Stopping requested!" << std::endl;
 
@@ -979,19 +979,19 @@ WalkingManager::update(
                         while (walking_data_.footstep_plan.size() > 2)
                             walking_data_.footstep_plan.pop_back();
 
-                        walking_data_.stopWalkingCoop(T_l_anchor, T_r_anchor, curr_sf);
-                        coop_walking_active_ = false;
+                        walking_data_.stopWalkingOnline(T_l_anchor, T_r_anchor, curr_sf);
+                        online_walking_active_ = false;
 
                         // Final stop: no more replans until the next walk, so the
                         // integral has already shaped all the remaining steps.
                         // Reset it so the next walk does not start with a stale value.
-                        coop_planner_ptr_->resetIntegral();
-                        coop_walking_triggered_ = false;
+                        footstep_planner_ptr_->resetIntegral();
+                        online_walking_triggered_ = false;
                     
                     } else {
                         // PID integral on e_h: only meaningful in cooperative mode
                         if (planner_mode_ == labrob::PLANNER_MODE::COOPERATIVE) {
-                            coop_planner_ptr_->updateErrorIntegral(hac_ptr_->getEh());
+                            footstep_planner_ptr_->updateErrorIntegral(hac_ptr_->getEh());
                         }
 
                         // Read planned position from last stored element (SS, deque[1])
@@ -1010,12 +1010,12 @@ WalkingManager::update(
                             : labrob::SE3(T_rsole.rotation(), T_rsole.translation());
                         
 
-                        // Start coop planner timer
-                        start_coop_planner = std::chrono::system_clock::now();
+                        // Start footstep planner timer
+                        start_footstep_planner = std::chrono::system_clock::now();
 
-                        auto result = coop_planner_ptr_->computeNextSteps(
+                        auto result = footstep_planner_ptr_->computeNextSteps(
                             T_l_anchor, T_r_anchor, curr_sf, R_F_hac_, makePlannerInput());
-                        auto new_steps = coop_planner_ptr_->buildDequeElements(result);
+                        auto new_steps = footstep_planner_ptr_->buildDequeElements(result);
 
                         // Log snapshot for offline animation (scripts/plot_joint_data2.py)
                         const labrob::SE3& rolling_anchor = (curr_sf == labrob::Foot::LEFT) ? T_l_anchor : T_r_anchor;
@@ -1023,9 +1023,9 @@ WalkingManager::update(
                         const double rolling_yaw0 = std::atan2(rolling_anchor.rotation()(1, 0), rolling_anchor.rotation()(0, 0));
                         logOfpSnapshot(t_msec_, result, rolling_p0, rolling_yaw0);
 
-                        coop_planner_ptr_->printRollingInfo(t_msec_, curr_sf, hac_ptr_->getEh());
-                        coop_planner_ptr_->printPlan(result, "Regular QP solution:");
-                        coop_planner_ptr_->printDeque(walking_data_.footstep_plan,
+                        footstep_planner_ptr_->printRollingInfo(t_msec_, curr_sf, hac_ptr_->getEh());
+                        footstep_planner_ptr_->printPlan(result, "Regular QP solution:");
+                        footstep_planner_ptr_->printDeque(walking_data_.footstep_plan,
                             "[DEQUE STATE]", t_msec_, walking_data_.getWalkingState(),
                             T_lsole.translation(), T_rsole.translation());
 
@@ -1036,11 +1036,11 @@ WalkingManager::update(
                             walking_data_.footstep_plan.push_back(new_steps[i]);
 
                         
-                        // End coop planner timer
-                        end_coop_planner = std::chrono::system_clock::now();
-                        coop_planner_ran = true;
+                        // End footstep planner timer
+                        end_footstep_planner = std::chrono::system_clock::now();
+                        footstep_planner_ran = true;
 
-                        coop_planner_ptr_->printDeque(walking_data_.footstep_plan,
+                        footstep_planner_ptr_->printDeque(walking_data_.footstep_plan,
                             "[DEQUE STATE AFTER ROLLING]", t_msec_, walking_data_.getWalkingState(),
                             T_lsole.translation(), T_rsole.translation());
 
@@ -1468,7 +1468,7 @@ WalkingManager::update(
     // ====================================================
 
         // Print WBC input
-    if ((t_msec_ % 100 == 0) && coop_planner_ptr_->isVerbosePlan()) {
+    if ((t_msec_ % 100 == 0) && footstep_planner_ptr_->isVerbosePlan()) {
         std::cout << "[WBC INPUT] t=" << t_msec_
           << " des_lsole=" << desired_gait_configuration.lsole.pos.p.transpose()
           << " des_rsole=" << desired_gait_configuration.rsole.pos.p.transpose()
@@ -1571,7 +1571,7 @@ WalkingManager::update(
 
     
     // Print estimated wrist forces
-    if ((t_msec_ % 500 == 0) && coop_planner_ptr_->isVerbosePlan() && isObserverActive) 
+    if ((t_msec_ % 500 == 0) && footstep_planner_ptr_->isVerbosePlan() && isObserverActive) 
     {
         std::cout << "[WRIST FORCE] left: " << estimated_force_wrist.head<3>().transpose() << "\n";
         std::cout << "[WRIST FORCE] right:  " << estimated_force_wrist.tail<3>().transpose()  << "\n";
@@ -1784,7 +1784,7 @@ WalkingManager::update(
     auto wbc_duration    = std::chrono::duration_cast<std::chrono::microseconds>(end_wbc   - start_wbc).count();
     auto res_obs_duration    = std::chrono::duration_cast<std::chrono::microseconds>(end_res_obs   - start_res_obs).count();
     auto hac_duration    = std::chrono::duration_cast<std::chrono::microseconds>(end_hac   - start_hac).count();
-    auto coop_planner_duration    = coop_planner_ran ? std::chrono::duration_cast<std::chrono::microseconds>(end_coop_planner   - start_coop_planner).count() : 0;
+    auto footstep_planner_duration    = footstep_planner_ran ? std::chrono::duration_cast<std::chrono::microseconds>(end_footstep_planner   - start_footstep_planner).count() : 0;
 
     logger_.log("execution_time_update", static_cast<double>(update_duration));
     logger_.log("execution_time_ekf",    static_cast<double>(ekf_duration));
@@ -1793,7 +1793,7 @@ WalkingManager::update(
     logger_.log("execution_time_wbc",    static_cast<double>(wbc_duration));
     logger_.log("execution_time_res_obs",    static_cast<double>(res_obs_duration));
     logger_.log("execution_time_hac",    static_cast<double>(hac_duration));
-    logger_.log("execution_time_coop_planner",    static_cast<double>(coop_planner_duration));
+    logger_.log("execution_time_footstep_planner",    static_cast<double>(footstep_planner_duration));
 }
 
 void WalkingManager::saveLogs() {
@@ -1825,7 +1825,7 @@ void WalkingManager::saveLogs() {
         }
     }
 
-    // Online footstep planner (coop) per-solve snapshots: one subdirectory per invocation.
+    // Online footstep planner per-solve snapshots: one subdirectory per invocation.
     constexpr const char* ofp_data_dir = "/tmp/ofp_data";
     std::filesystem::remove_all(ofp_data_dir);
     std::filesystem::create_directories(ofp_data_dir);
@@ -1959,10 +1959,12 @@ void WalkingManager::updateHACLocalFrame() {
     // last support switch. It is updated ONLY at a switch and kept constant
     // otherwise, so the HAC state and the planner always see the same frame
     // between two switches. The switch is taken as soon as the new support
-    // foot has landed (same condition as the coop rolling replan, which runs
+    // foot has landed (same condition as the online rolling replan, which runs
     // later in the same tick and therefore already uses the new frame).
-    const WalkingState ws = walking_data_.getWalkingState();
-    if (ws != WalkingState::Standing && !walking_data_.footstep_plan.empty())
+    // Standing is included on purpose: after an online stop, the final Standing
+    // step has as support the last foot to land (see stopWalkingOnline), so the
+    // frame switches to it and the next walk is planned in the right frame.
+    if (!walking_data_.footstep_plan.empty())
     {
         const Foot sf = walking_data_.footstep_plan.front()
                             .getFeetPlacement().getSupportFoot();
@@ -1988,10 +1990,10 @@ void WalkingManager::updateHACLocalFrame() {
 
 }
 
-labrob::FootstepPlannerCoop::PlannerInput
+labrob::FootstepPlanner::PlannerInput
 WalkingManager::makePlannerInput() const
 {
-    using FP = labrob::FootstepPlannerCoop;
+    using FP = labrob::FootstepPlanner;
 
     switch (planner_mode_) {
         case labrob::PLANNER_MODE::COOPERATIVE:
@@ -2021,30 +2023,10 @@ bool WalkingManager::walkingRequested() const
     }
 }
 
-bool WalkingManager::remoteStopRequested()
-{
-    // Null command <=> no key pressed (keyboardToCommand maps no keys to zero),
-    // and it also covers commands given directly with setRemoteCommand()
-    const bool idle = remote_cmd_.vx == 0.0 && remote_cmd_.vy == 0.0 && remote_cmd_.omega == 0.0;
-
-    if (!idle) {
-        rc_idle_counter_ = 0;
-        return false;
-    }
-
-    ++rc_idle_counter_;
-    std::cout << "[REMOTE] idle counter: " << rc_idle_counter_ << "\n";
-
-    if (rc_idle_counter_ > rc_idle_limit_) {
-        rc_idle_counter_ = 0;
-        return true;
-    }
-    return false;
-}
 
 void WalkingManager::logOfpSnapshot(
     int64_t t_msec,
-    const labrob::FootstepPlannerCoop::QP2DResult& result,
+    const labrob::FootstepPlanner::QP2DResult& result,
     const Eigen::Vector2d& p0,
     double yaw0)
 {

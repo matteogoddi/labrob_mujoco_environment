@@ -20,7 +20,7 @@
 #include <utils.hpp>
 #include <WholeBodyController.hpp>
 #include <WristForceEstimator.hpp>
-#include <FootstepPlannerCoop.hpp>
+#include <FootstepPlanner.hpp>
 #include <HandAdmittanceController.hpp>
 #include <RemoteCommand.hpp>
 
@@ -58,11 +58,11 @@ class WalkingManager {
   // Come sopra, a partire dai tasti premuti (saturato ai limiti del planner).
   // Call after init() (the planner is created there)
   void setRemoteKeyboard(const labrob::KeyboardInput& k) {
-    remote_cmd_ = labrob::keyboardToCommand(k, coop_planner_ptr_->getRemoteLimits());
+    remote_cmd_ = labrob::keyboardToCommand(k, footstep_planner_ptr_->getRemoteLimits());
   };
-  const labrob::FootstepPlannerCoop::RemoteControlInput& getRemoteCommand() const { return remote_cmd_; };
-  // Forwards to the coop planner: call after init() (the planner is created there)
-  void setVerbosePlan(bool v) { coop_planner_ptr_->setVerbosePlan(v); };
+  const labrob::FootstepPlanner::RemoteControlInput& getRemoteCommand() const { return remote_cmd_; };
+  // Forwards to the footstep planner: call after init() (the planner is created there)
+  void setVerbosePlan(bool v) { footstep_planner_ptr_->setVerbosePlan(v); };
 
   void setHandForces(
     const Eigen::Vector3d& f_l_W,
@@ -197,15 +197,15 @@ private:
 
   // HELPERS //
   // Costruisce l'input del footstep planner in base a planner_mode_
-  labrob::FootstepPlannerCoop::PlannerInput makePlannerInput() const;
+  labrob::FootstepPlanner::PlannerInput makePlannerInput() const;
   // Condizione di avvio della camminata in base a planner_mode_
   bool walkingRequested() const;
   // [REMOTE_CONTROL] Stop request: null command for more than rc_idle_limit_
   // consecutive replans. Call once per replan (support switch).
-  bool remoteStopRequested();
+
   void logOfpSnapshot(
     int64_t t_msec,
-    const labrob::FootstepPlannerCoop::QP2DResult& result,
+    const labrob::FootstepPlanner::QP2DResult& result,
     const Eigen::Vector2d& p0,
     double yaw0
   );
@@ -234,22 +234,20 @@ private:
 
 
     // Private members online planner
-  std::unique_ptr<labrob::FootstepPlannerCoop> coop_planner_ptr_;
+  std::unique_ptr<labrob::FootstepPlanner> footstep_planner_ptr_;
   labrob::PLANNER_MODE planner_mode_ = labrob::PLANNER_MODE::COOPERATIVE;
-  labrob::FootstepPlannerCoop::RemoteControlInput remote_cmd_;
-  int rc_idle_counter_ = 0;   // consecutive replans with a null remote command
-  int rc_idle_limit_   = 2;   // stop when rc_idle_counter_ > rc_idle_limit_
+  labrob::FootstepPlanner::RemoteControlInput remote_cmd_;
   bool reactive_standing_ = true;
-  bool coop_walking_triggered_ = false;
-  bool coop_walking_active_ = false;
+  bool online_walking_triggered_ = false;
+  bool online_walking_active_ = false;
   labrob::Foot prev_support_foot_ = labrob::Foot::LEFT;
-  int64_t coop_T_ds_ms_ = 800;   // ms DS (T_step=1400ms, ratio=0.4)
-  int64_t coop_T_ss_ms_ = 4000;   // ms SS
-  double  coop_step_height_ = 0.06;
+  int64_t online_T_ds_ms_ = 800;   // ms DS (T_step=1400ms, ratio=0.4)
+  int64_t online_T_ss_ms_ = 4000;   // ms SS
+  double  online_step_height_ = 0.06;
   bool waiting_for_rolling_ = false;
   bool stopping_requested_ = false;
 
-  // Per-solve online footstep planner (coop) snapshots, written to disk in saveLogs().
+  // Per-solve online footstep planner snapshots, written to disk in saveLogs().
   std::vector<int64_t>         ofp_snapshot_t_log_;
   std::vector<Eigen::VectorXd> ofp_snapshot_solution_log_;   ///< qp_solution, stacked [x1,y1,...,xF,yF]
   std::vector<double>          ofp_snapshot_delta_theta_log_;

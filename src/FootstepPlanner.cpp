@@ -1,4 +1,4 @@
-#include <FootstepPlannerCoop.hpp>
+#include <FootstepPlanner.hpp>
 #include <utils.hpp>   // labrob::Rz, labrob::Rz_planar
 
 #include <algorithm>  // std::clamp (C++17)
@@ -8,17 +8,23 @@
 
 namespace labrob {
 
+// ############################################################
+//
+//  COMMON (all modes)
+//
+// ############################################################
+
 // ============================================================
-//  Costruttore
+//  Constructor
 // ============================================================
 
-FootstepPlannerCoop::FootstepPlannerCoop(const Params& params)
+FootstepPlanner::FootstepPlanner(const Params& params)
     : params_(params),
       support_foot_(Foot::RIGHT),
       T_lsole_planned_(SE3()),
       T_rsole_planned_(SE3()),
-      integral_eh_(Eigen::Vector2d::Zero()),
-      delta_theta_prev_(0.0)
+      delta_theta_prev_(0.0),
+      integral_eh_(Eigen::Vector2d::Zero())
 {
     num_variables_        = 2 * params_.F;
     num_ineq_constraints_ = 2 * params_.F;
@@ -45,7 +51,7 @@ FootstepPlannerCoop::FootstepPlannerCoop(const Params& params)
 //  init
 // ============================================================
 
-void FootstepPlannerCoop::init(
+void FootstepPlanner::init(
     const labrob::SE3& T_lsole,
     const labrob::SE3& T_rsole,
     labrob::Foot support_foot)
@@ -57,27 +63,75 @@ void FootstepPlannerCoop::init(
 }
 
 // ============================================================
-//  resetIntegral
+//  computeNextSteps
 // ============================================================
 
-void FootstepPlannerCoop::resetIntegral()
+labrob::FootstepPlanner::QP2DResult
+FootstepPlanner::computeNextSteps(
+    const labrob::SE3& T_lsole,
+    const labrob::SE3& T_rsole,
+    labrob::Foot current_support_foot,
+    const Eigen::Matrix3d& R_F,
+    const PlannerInput& input)
 {
-    integral_eh_.setZero();
+    support_foot_ = current_support_foot;
+
+    // Anchor both feet to the current measurement
+    T_lsole_planned_ = T_lsole;
+    T_rsole_planned_ = T_rsole;
+
+    // Only mode-dependent point: dispatch on the type held by input
+    const StepReference ref = std::visit(
+        [this](const auto& in) { return computeReference(in); }, input);
+
+    last_delta_p_     = ref.delta_p;
+    delta_theta_prev_ = ref.delta_theta;
+
+    updateQPMatrices(ref.delta_p, ref.delta_theta, R_F);
+    qp_solver_ptr_->solve(H_, f_, A_eq_, b_eq_, A_kin_, b_kin_min_, b_kin_max_);
+
+    // Target z is always the z of the floor
+    const double floor_z = 0.007;
+    /*(current_support_foot == Foot::LEFT)
+    ? T_lsole.translation().z()
+    : T_rsole.translation().z();*/
+
+
+    QP2DResult result;
+    result.F                 = params_.F;
+    result.qp_solution       = qp_solver_ptr_->get_solution();
+    result.delta_theta       = ref.delta_theta;
+    result.delta_p           = ref.delta_p;
+    result.support_foot_start = support_foot_;
+    result.lsole_z           = floor_z;
+    result.rsole_z           = floor_z;
+    return result;
 }
 
 // ============================================================
-//  buildCostMatrix  —  H = D^T D, costante
+//  buildDequeElements
 // ============================================================
 
-void FootstepPlannerCoop::buildCostMatrix()
+std::vector<labrob::FootstepPlanElement>
+FootstepPlanner::buildDequeElements(const QP2DResult& result)
 {
-    // Costo: 1/2 * x^T H x + f^T x,  con H = D^T D
+    return buildPlan(result.qp_solution, result.delta_theta,
+                     result.lsole_z, result.rsole_z);
+}
+
+// ============================================================
+//  buildCostMatrix  —  H = D^T D, constant
+// ============================================================
+
+void FootstepPlanner::buildCostMatrix()
+{
+    // Cost: 1/2 * x^T H x + f^T x,  with H = D^T D
     //
-    // D è la matrice delle differenze prime a blocchi 2x2.
-    // Struttura di H (blocchi 2x2):
-    //   diagonale j < F-1 :  2*I_2
-    //   diagonale j = F-1 :    I_2
-    //   off-diagonale     :   -I_2
+    // D is the first-difference matrix with 2x2 blocks.
+    // Structure of H (2x2 blocks):
+    //   diagonal j < F-1 :  2*I_2
+    //   diagonal j = F-1 :    I_2
+    //   off-diagonal     :   -I_2
 
     H_.setZero();
 
@@ -97,112 +151,32 @@ void FootstepPlannerCoop::buildCostMatrix()
     }
 }
 
-
-// ============================================================
-//  updateErrorIntegral
-// ============================================================
-
-Eigen::Vector2d FootstepPlannerCoop::updateErrorIntegral(
-    const Eigen::Vector2d& e_h)
-{
-    // Called once per replan (one step): the integration interval is T_step
-    const double dt = params_.T_step_ms * 1e-3;
-
-    // Update integral with forward Euler integration + anti-windup via clamping
-    integral_eh_.x() = std::clamp(
-        integral_eh_.x() + e_h.x() * dt,
-        -params_.integral_cap_x, +params_.integral_cap_x
-    );
-
-    integral_eh_.y() = std::clamp(
-        integral_eh_.y() + e_h.y() * dt,
-        -params_.integral_cap_y, +params_.integral_cap_y
-    );
-
-    return integral_eh_;
-
-}
-
-
-// ============================================================
-//  computeDeltaP
-// ============================================================
-
-Eigen::Vector2d FootstepPlannerCoop::computeDeltaPCoop(
-    const Eigen::Vector2d& e_h,
-    const Eigen::Vector2d& e_h_dot,
-    const Eigen::Vector2d& integral_eh
-    )
-{
-    
-    return Eigen::Vector2d(
-        -(params_.kp_x * e_h.x() + params_.kd_x * e_h_dot.x() + params_.ki_x * integral_eh.x()),
-        -(params_.kp_y * e_h.y() + params_.kd_y * e_h_dot.y() + params_.ki_y * integral_eh.y())
-    );
-}
-
-// ============================================================
-//  computeDeltaTheta
-// ============================================================
-
-double FootstepPlannerCoop::computeDeltaThetaCoop(
-    const Eigen::Vector2d& r_l_F_xy,
-    const Eigen::Vector2d& r_r_F_xy)
-{
-    const Eigen::Vector2d diff = r_r_F_xy - r_l_F_xy;
-
-    double delta_theta;
-
-    if (diff.norm() < params_.transportation_axis_deadband) {
-        // Caso degenere: proiezioni coincidenti.
-        // L'asse di trasporto è la retta dall'origine al punto medio.
-        const Eigen::Vector2d midpoint = 0.5 * (r_l_F_xy + r_r_F_xy);
-
-        if (midpoint.norm() < params_.transportation_axis_deadband) {
-            // Mani all'origine di F: nessuna informazione angolare.
-            // Congela l'ultimo valore valido.
-            delta_theta = delta_theta_prev_;
-        } else {
-            delta_theta = std::atan2(midpoint.y(), midpoint.x());
-        }
-    } else {
-        // Caso regolare: asse di trasporto perpendicolare al segmento r_l -- r_r.
-        // t = (-diff.y, diff.x)  →  Delta_theta = atan2(t.y, t.x)
-        const Eigen::Vector2d t(-diff.y(), diff.x());
-        delta_theta = std::atan2(t.y(), t.x());
-    }
-    // delta_theta = std::clamp(delta_theta, -M_PI / 6.0, M_PI / 6.0);  // ±30°
-    delta_theta = std::clamp(delta_theta, -0.00001, 0.00001);
-    delta_theta_prev_ = delta_theta;
-    return delta_theta;
-}
-
 // ============================================================
 //  updateQPMatrices
 // ============================================================
 
-void FootstepPlannerCoop::updateQPMatrices(
+void FootstepPlanner::updateQPMatrices(
     const Eigen::Vector2d& delta_p,
     double delta_theta,
     const Eigen::Matrix3d& R_F)
 {
-    // Rotazioni 2x2:
-    //   R_1     = R_F_2x2          (primo passo, allineato al frame corrente)
-    //   R_j     = R_F_2x2 * R_dth  (passi j>=2, tutti uguali)
+    // 2x2 rotations:
+    //   R_1     = R_F_2x2          (first step, aligned with the current frame)
+    //   R_j     = R_F_2x2 * R_dth  (steps j>=2, all equal)
     const Eigen::Matrix2d R_F_2x2  = R_F.topLeftCorner<2,2>();
     const Eigen::Matrix2d R_dth    = labrob::Rz_planar<double>(delta_theta);
     const Eigen::Matrix2d R_j_rest = R_F_2x2 * R_dth;
 
-    // p0: posa misurata del piede di supporto (già ancorata in computeNextSteps)
+    // p0: measured pose of the support foot (already anchored in computeNextSteps)
     const Eigen::Vector2d p0 = (support_foot_ == Foot::LEFT)
         ? T_lsole_planned_.translation().head<2>()
         : T_rsole_planned_.translation().head<2>();
 
-    // Precalcolo n_j = R_j * (delta_p + (0, s_j*ell))
-    // s_j = +1 se oscillante a sinistra, -1 se a destra
-    // Alternanza (j 0-indexed):
-    //   j pari   → swing opposto al supporto corrente
-    //   j dispari → swing uguale al supporto corrente
+    // Precompute n_j = R_j * (delta_p + (0, s_j*ell))
+    // s_j = +1 if the swing foot is the left one, -1 if it is the right one
+    // Alternation (j 0-indexed):
+    //   j even → swing foot opposite to the current support
+    //   j odd  → swing foot equal to the current support
     std::vector<Eigen::Vector2d> n(params_.F);
 
     for (int j = 0; j < params_.F; ++j) {
@@ -216,14 +190,14 @@ void FootstepPlannerCoop::updateQPMatrices(
     }
 
     // -----------------------------------------------------------
-    //  Gradiente lineare  f = D^T * (v + n_vec)
+    //  Linear gradient  f = D^T * (v + n_vec)
     //
     //  w_j = (v + n_vec)_j:
     //    w_0 = -p0 - n[0]
     //    w_j = -n[j]    j > 0
     //
-    //  f_j = w_j - w_{j+1}   per j < F-1
-    //  f_j = w_j              per j = F-1
+    //  f_j = w_j - w_{j+1}   for j < F-1
+    //  f_j = w_j              for j = F-1
     // -----------------------------------------------------------
 
     f_.setZero();
@@ -241,15 +215,15 @@ void FootstepPlannerCoop::updateQPMatrices(
     }
 
     // -----------------------------------------------------------
-    //  Vincoli cinematici:  d_min^j <= R_j^T (p_f^j - p_f^{j-1}) <= d_max^j
+    //  Kinematic constraints:  d_min^j <= R_j^T (p_f^j - p_f^{j-1}) <= d_max^j
     //
-    //  A_kin_ riga j:  +R_j^T sul blocco p_f^j
-    //                  -R_j^T sul blocco p_f^{j-1}  (j > 0)
+    //  A_kin_ row j:  +R_j^T on block p_f^j
+    //                 -R_j^T on block p_f^{j-1}  (j > 0)
     //
-    //  Per j=0: p_f^0 = p0 costante → assorbita nei bound:
+    //  For j=0: p_f^0 = p0 is constant → absorbed into the bounds:
     //    b_kin_{min,max}[0] = d_{min,max}^0 + R_1^T * p0
     //
-    //  Bound nominali:
+    //  Nominal bounds:
     //    d_min^j = (-da_x/2,  -da_y/2 + s_j*ell)
     //    d_max^j = (+da_x/2,  +da_y/2 + s_j*ell)
     // -----------------------------------------------------------
@@ -294,7 +268,7 @@ void FootstepPlannerCoop::updateQPMatrices(
 //  buildPlan
 // ============================================================
 
-std::vector<labrob::FootstepPlanElement> FootstepPlannerCoop::buildPlan(
+std::vector<labrob::FootstepPlanElement> FootstepPlanner::buildPlan(
     const Eigen::VectorXd& qp_solution,
     double delta_theta,
     double lsole_z,
@@ -303,9 +277,9 @@ std::vector<labrob::FootstepPlanElement> FootstepPlannerCoop::buildPlan(
     std::vector<labrob::FootstepPlanElement> plan;
     plan.reserve(2 * params_.F);
 
-    // Orientazione comune a tutti i passi:
-    //   passo 1 → yaw supporto corrente + delta_theta
-    //   passi 2..F → stessa orientazione del primo  (paper, Section V)
+    // Orientation shared by all steps:
+    //   step 1     → current support yaw + delta_theta
+    //   steps 2..F → same orientation as the first one  (paper, Section V)
     const SE3& current_support_pose = (support_foot_ == Foot::LEFT)
         ? T_lsole_planned_ : T_rsole_planned_;
     const double current_yaw = std::atan2(
@@ -313,7 +287,7 @@ std::vector<labrob::FootstepPlanElement> FootstepPlannerCoop::buildPlan(
         current_support_pose.rotation()(0, 0));
     const Eigen::Matrix3d R_step = labrob::Rz<double>(current_yaw + delta_theta);
 
-    // Durate DS e SS [ms]
+    // DS and SS durations [ms]
     const int64_t T_ds = static_cast<int64_t>(
         params_.T_step_ms * params_.double_support_ratio);
     const int64_t T_ss = static_cast<int64_t>(
@@ -321,17 +295,17 @@ std::vector<labrob::FootstepPlanElement> FootstepPlannerCoop::buildPlan(
 
     for (int j = 0; j < params_.F; ++j) {
 
-        // Il piede oscillante è sempre l'opposto del supporto corrente.
-        // support_foot_ viene aggiornato alla fine di ogni iterazione.
+        // The swing foot is always the opposite of the current support.
+        // support_foot_ is updated at the end of every iteration.
         const Foot swing_foot  = (support_foot_ == Foot::RIGHT)
             ? Foot::LEFT : Foot::RIGHT;
         const Foot support_foot = support_foot_;
 
-        // Salva posizioni PRIMA dell'aggiornamento
+        // Save the poses BEFORE the update
         const SE3 T_lsole_start = T_lsole_planned_;
         const SE3 T_rsole_start = T_rsole_planned_;
 
-        // Posa target del piede oscillante (posizione dal QP, z=0)
+        // Target pose of the swing foot (position from the QP, z=0)
         const Eigen::Vector2d pos_2d = qp_solution.segment<2>(2 * j);
         const double target_z = (swing_foot == Foot::LEFT) ? lsole_z : rsole_z;
         const SE3 new_swing_pose(
@@ -339,7 +313,7 @@ std::vector<labrob::FootstepPlanElement> FootstepPlannerCoop::buildPlan(
             Eigen::Vector3d(pos_2d.x(), pos_2d.y(), target_z)
         );
 
-        // DS: pose dei piedi PRIMA dello swing
+        // DS: foot poses BEFORE the swing
         plan.push_back(FootstepPlanElement(
             DoubleSupportConfiguration(
                 T_lsole_planned_,
@@ -350,14 +324,14 @@ std::vector<labrob::FootstepPlanElement> FootstepPlannerCoop::buildPlan(
             WalkingState::DoubleSupport
         ));
 
-        // Aggiorna la posa pianificata del piede oscillante
+        // Update the planned pose of the swing foot
         if (swing_foot == Foot::LEFT) {
             T_lsole_planned_ = new_swing_pose;
         } else {
             T_rsole_planned_ = new_swing_pose;
         }
 
-        // SS: pose dei piedi DOPO lo swing (oscillante alla posizione target)
+        // SS: foot poses AFTER the swing (swing foot at the target position)
         plan.push_back(FootstepPlanElement(
             DoubleSupportConfiguration(
                 T_lsole_start,
@@ -368,28 +342,38 @@ std::vector<labrob::FootstepPlanElement> FootstepPlannerCoop::buildPlan(
             WalkingState::SingleSupport
         ));
 
-        // Il piede oscillante diventa il nuovo supporto
+        // The swing foot becomes the new support
         support_foot_ = swing_foot;
     }
 
     return plan;
 }
 
+// ############################################################
+//
+//  NONE mode
+//
+// ############################################################
 
-
-// ============================================================
-//  computeReference  —  (Delta_p, Delta_theta) per modalità
-// ============================================================
-
-FootstepPlannerCoop::StepReference
-FootstepPlannerCoop::computeReference(const NoInput&)
+FootstepPlanner::StepReference
+FootstepPlanner::computeReference(const NoInput&)
 {
-    // Passo nominale: avanzamento nullo, solo alternanza laterale ±ell
+    // Nominal step: zero advancement, only lateral alternation ±ell
     return StepReference{};
 }
 
-FootstepPlannerCoop::StepReference
-FootstepPlannerCoop::computeReference(const CoopInput& in)
+// ############################################################
+//
+//  COOPERATIVE mode
+//
+// ############################################################
+
+// ============================================================
+//  computeReference  —  (Delta_p, Delta_theta) from HAC
+// ============================================================
+
+FootstepPlanner::StepReference
+FootstepPlanner::computeReference(const CoopInput& in)
 {
     StepReference ref;
     ref.delta_p     = computeDeltaPCoop(in.e_h, in.e_h_dot, integral_eh_);
@@ -397,12 +381,109 @@ FootstepPlannerCoop::computeReference(const CoopInput& in)
     return ref;
 }
 
-FootstepPlannerCoop::StepReference
-FootstepPlannerCoop::computeReference(const RemoteControlInput& in)
+// ============================================================
+//  updateErrorIntegral
+// ============================================================
+
+Eigen::Vector2d FootstepPlanner::updateErrorIntegral(
+    const Eigen::Vector2d& e_h)
 {
-    // Modello omnidirezionale, Eulero in avanti su un passo (T_step): il comando
-    // è già nel frame del robot, che coincide con F, e updateQPMatrices
-    // riporta delta_p in world con R_F, quindi qui non serve nessuna rotazione.
+    // Called once per replan (one step): the integration interval is T_step
+    const double dt = params_.T_step_ms * 1e-3;
+
+    // Update integral with forward Euler integration + anti-windup via clamping
+    integral_eh_.x() = std::clamp(
+        integral_eh_.x() + e_h.x() * dt,
+        -params_.integral_cap_x, +params_.integral_cap_x
+    );
+
+    integral_eh_.y() = std::clamp(
+        integral_eh_.y() + e_h.y() * dt,
+        -params_.integral_cap_y, +params_.integral_cap_y
+    );
+
+    return integral_eh_;
+
+}
+
+// ============================================================
+//  resetIntegral
+// ============================================================
+
+void FootstepPlanner::resetIntegral()
+{
+    integral_eh_.setZero();
+}
+
+// ============================================================
+//  computeDeltaPCoop
+// ============================================================
+
+Eigen::Vector2d FootstepPlanner::computeDeltaPCoop(
+    const Eigen::Vector2d& e_h,
+    const Eigen::Vector2d& e_h_dot,
+    const Eigen::Vector2d& integral_eh
+    )
+{
+
+    return Eigen::Vector2d(
+        -(params_.kp_x * e_h.x() + params_.kd_x * e_h_dot.x() + params_.ki_x * integral_eh.x()),
+        -(params_.kp_y * e_h.y() + params_.kd_y * e_h_dot.y() + params_.ki_y * integral_eh.y())
+    );
+}
+
+// ============================================================
+//  computeDeltaThetaCoop
+// ============================================================
+
+double FootstepPlanner::computeDeltaThetaCoop(
+    const Eigen::Vector2d& r_l_F_xy,
+    const Eigen::Vector2d& r_r_F_xy)
+{
+    const Eigen::Vector2d diff = r_r_F_xy - r_l_F_xy;
+
+    double delta_theta;
+
+    if (diff.norm() < params_.transportation_axis_deadband) {
+        // Degenerate case: coincident projections.
+        // The transportation axis is the line from the origin to the midpoint.
+        const Eigen::Vector2d midpoint = 0.5 * (r_l_F_xy + r_r_F_xy);
+
+        if (midpoint.norm() < params_.transportation_axis_deadband) {
+            // Hands at the origin of F: no angular information.
+            // Freeze the last valid value.
+            delta_theta = delta_theta_prev_;
+        } else {
+            delta_theta = std::atan2(midpoint.y(), midpoint.x());
+        }
+    } else {
+        // Regular case: transportation axis perpendicular to the segment r_l -- r_r.
+        // t = (-diff.y, diff.x)  →  Delta_theta = atan2(t.y, t.x)
+        const Eigen::Vector2d t(-diff.y(), diff.x());
+        delta_theta = std::atan2(t.y(), t.x());
+    }
+    // delta_theta = std::clamp(delta_theta, -M_PI / 6.0, M_PI / 6.0);  // ±30°
+    delta_theta = std::clamp(delta_theta, -0.00001, 0.00001);
+    delta_theta_prev_ = delta_theta;
+    return delta_theta;
+}
+
+// ############################################################
+//
+//  REMOTE_CONTROL mode
+//
+// ############################################################
+
+// ============================================================
+//  computeReference  —  (Delta_p, Delta_theta) from the velocity command
+// ============================================================
+
+FootstepPlanner::StepReference
+FootstepPlanner::computeReference(const RemoteControlInput& in)
+{
+    // Omnidirectional model, forward Euler over one step (T_step): the command
+    // is already in the robot frame, which coincides with F, and updateQPMatrices
+    // maps delta_p back to world with R_F, so no rotation is needed here.
     const double T_step = params_.T_step_ms * 1e-3;
 
     StepReference ref;
@@ -411,11 +492,15 @@ FootstepPlannerCoop::computeReference(const RemoteControlInput& in)
     return ref;
 }
 
-FootstepPlannerCoop::RemoteLimits
-FootstepPlannerCoop::getRemoteLimits() const
+// ============================================================
+//  getRemoteLimits
+// ============================================================
+
+FootstepPlanner::RemoteLimits
+FootstepPlanner::getRemoteLimits() const
 {
-    // Passo massimo ammesso dal box cinematico: da_x/2 in x, da_y/2 in y
-    // (rispetto al piede precedente), percorso in un T_step
+    // Maximum step allowed by the kinematic box: da_x/2 in x, da_y/2 in y
+    // (relative to the previous foot), covered in one T_step
     const double T_step = params_.T_step_ms * 1e-3;
     return RemoteLimits{
         params_.rc_vel_margin * params_.da_x / (2.0 * T_step),
@@ -425,65 +510,35 @@ FootstepPlannerCoop::getRemoteLimits() const
 }
 
 // ============================================================
-//  computeNextSteps
+//  remoteStopRequested  —  stop handler
 // ============================================================
 
-labrob::FootstepPlannerCoop::QP2DResult
-FootstepPlannerCoop::computeNextSteps(
-    const labrob::SE3& T_lsole,
-    const labrob::SE3& T_rsole,
-    labrob::Foot current_support_foot,
-    const Eigen::Matrix3d& R_F,
-    const PlannerInput& input)
+bool FootstepPlanner::remoteStopRequested(const RemoteControlInput& remote_cmd)
 {
-    support_foot_ = current_support_foot;
+    // Null command <=> no key pressed (keyboardToCommand maps no keys to zero),
+    // and it also covers commands given directly with setRemoteCommand()
+    const bool idle = remote_cmd.vx == 0.0 && remote_cmd.vy == 0.0 && remote_cmd.omega == 0.0;
 
-    // Ancora entrambi i piedi alla misura corrente
-    T_lsole_planned_ = T_lsole;
-    T_rsole_planned_ = T_rsole;
+    if (!idle) {
+        rc_idle_counter_ = 0;
+        return false;
+    }
 
-    // Unico punto dipendente dalla modalità: dispatch sul tipo contenuto in input
-    const StepReference ref = std::visit(
-        [this](const auto& in) { return computeReference(in); }, input);
+    ++rc_idle_counter_;
+    std::cout << "[REMOTE] idle counter: " << rc_idle_counter_ << "\n";
 
-    last_delta_p_     = ref.delta_p;
-    delta_theta_prev_ = ref.delta_theta;
-
-    updateQPMatrices(ref.delta_p, ref.delta_theta, R_F);
-    qp_solver_ptr_->solve(H_, f_, A_eq_, b_eq_, A_kin_, b_kin_min_, b_kin_max_);
-
-    // Target z is always the z of the floor
-    const double floor_z = 0.007;
-    /*(current_support_foot == Foot::LEFT)
-    ? T_lsole.translation().z()
-    : T_rsole.translation().z();*/
-
-
-    QP2DResult result;
-    result.F                 = params_.F;
-    result.qp_solution       = qp_solver_ptr_->get_solution();
-    result.delta_theta       = ref.delta_theta;
-    result.delta_p           = ref.delta_p;
-    result.support_foot_start = support_foot_;
-    result.lsole_z           = floor_z;
-    result.rsole_z           = floor_z;
-    return result;
+    if (rc_idle_counter_ > rc_idle_limit_) {
+        rc_idle_counter_ = 0;
+        return true;
+    }
+    return false;
 }
 
-// ============================================================
-//  buildDequeElements
-// ============================================================
-
-std::vector<labrob::FootstepPlanElement>
-FootstepPlannerCoop::buildDequeElements(const QP2DResult& result)
-{
-    return buildPlan(result.qp_solution, result.delta_theta,
-                     result.lsole_z, result.rsole_z);
-}
-
-// ============================================================
-//  Verbose printing
-// ============================================================
+// ############################################################
+//
+//  Verbose printing (common)
+//
+// ############################################################
 
 namespace {
 
@@ -504,7 +559,7 @@ const char* walkingStateToShortString(WalkingState ws) {
 
 } // end anonymous namespace
 
-void FootstepPlannerCoop::printPlan(const QP2DResult& result, const std::string& title) const
+void FootstepPlanner::printPlan(const QP2DResult& result, const std::string& title) const
 {
     if (!verbose_plan_) return;
 
@@ -516,7 +571,7 @@ void FootstepPlannerCoop::printPlan(const QP2DResult& result, const std::string&
     }
 }
 
-void FootstepPlannerCoop::printDeque(
+void FootstepPlanner::printDeque(
     const std::deque<FootstepPlanElement>& footstep_plan,
     const std::string& title,
     int64_t t_msec,
@@ -546,7 +601,7 @@ void FootstepPlannerCoop::printDeque(
     }
 }
 
-void FootstepPlannerCoop::printSupportSwitch(Foot support_foot, int64_t t_msec) const
+void FootstepPlanner::printSupportSwitch(Foot support_foot, int64_t t_msec) const
 {
     if (!verbose_plan_) return;
 
@@ -556,21 +611,21 @@ void FootstepPlannerCoop::printSupportSwitch(Foot support_foot, int64_t t_msec) 
     std::cout << "Waiting for rolling ...\n";
 }
 
-void FootstepPlannerCoop::printRollingStart() const
+void FootstepPlanner::printRollingStart() const
 {
     if (!verbose_plan_) return;
 
     std::cout << "Foot landed and rolling started\n";
 }
 
-void FootstepPlannerCoop::printRollingInfo(
+void FootstepPlanner::printRollingInfo(
     int64_t t_msec,
     Foot support_foot,
     const Eigen::Vector2d& e_h) const
 {
     if (!verbose_plan_) return;
 
-    std::cout << "[COOP PLANNER] t=" << t_msec
+    std::cout << "[FOOTSTEP PLANNER] t=" << t_msec
               << " sf=" << footToString(support_foot)
               << " eh=" << e_h.transpose()
               << " dp=" << last_delta_p_.transpose()

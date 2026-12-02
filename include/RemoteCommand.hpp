@@ -3,7 +3,7 @@
 
 #include <Eigen/Core>
 
-#include <FootstepPlannerCoop.hpp>
+#include <FootstepPlanner.hpp>
 
 namespace labrob {
 
@@ -31,14 +31,14 @@ struct KeyboardInput {
  * il modulo è scalato sull'ellisse (vx_max, vy_max), così il comando resta
  * dentro il box cinematico anche in diagonale. Tasti opposti si annullano.
  */
-inline FootstepPlannerCoop::RemoteControlInput keyboardToCommand(
+inline FootstepPlanner::RemoteControlInput keyboardToCommand(
     const KeyboardInput& k,
-    const FootstepPlannerCoop::RemoteLimits& lim)
+    const FootstepPlanner::RemoteLimits& lim)
 {
   Eigen::Vector2d dir((k.w ? 1.0 : 0.0) - (k.s ? 1.0 : 0.0),
                       (k.a ? 1.0 : 0.0) - (k.d ? 1.0 : 0.0));
 
-  FootstepPlannerCoop::RemoteControlInput cmd;
+  FootstepPlanner::RemoteControlInput cmd;
   if (dir.squaredNorm() > 0.0) {
     dir.normalize();
     cmd.vx = dir.x() * lim.vx_max;
