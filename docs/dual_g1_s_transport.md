@@ -48,6 +48,8 @@ python3 scripts/compare_dual_transport.py --course s --output build/dual-s-compa
 
 [关闭/开启 CRG 的配对曲线](../reports/dual_g1_s/comparison.png) · [完整指标](../reports/dual_g1_s/summary.json) · [500 Hz 腕力、偏航、夹持与轨迹记录](../reports/dual_g1_s/transport_trace.csv.gz)
 
+另外做了 110 s 的加长试验。在第一段停车后保持夹持和控制状态，原地接续一次镜像转向。两组前 55 s 的物理记录均与上述实验逐字节一致。第二段中，关闭 CRG 在 70.644 s、开启 CRG 在 80.674 s 触发右侧 WBC 连续求解失败停机。本次发布采用经过完整停车验证的 55 s 路线。
+
 ## 画面刷新与仿真时间
 
 在本机 RTX 3070 Ti、活动显示器 60 Hz 上，默认 RViz 单窗口完成了整段 55 s。1440 × 800 窗口每个完整的 5 s 墙钟区间测得 RViz 绘制 **154.0–166.7 FPS**，右侧图表重绘 **100.9–110.7 次/s**。观察程序平均接收 **114.6 个新物理状态/s**。24,491 个渲染间隔中有 19 个超过 16.67 ms。整个运行耗时约 151 s，仿真时间推进倍率为 **0.364×**。
