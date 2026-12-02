@@ -150,6 +150,30 @@ target_link_libraries(main
   unitree_sdk2
 )
 
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+find_package(Threads REQUIRED)
+set(dual_scene "${CMAKE_CURRENT_BINARY_DIR}/g1_mj_description/dual_g1_transport.xml")
+add_custom_command(
+  OUTPUT "${dual_scene}"
+  COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/g1_mj_description"
+  COMMAND ${Python3_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/scripts/generate_dual_g1_transport.py" "${dual_scene}"
+  DEPENDS scripts/generate_dual_g1_transport.py g1_mj_description/g1_29dof_with_hand.xml
+  VERBATIM
+)
+add_custom_target(dual_transport_scene DEPENDS "${dual_scene}")
+add_executable(dual_transport
+  dual/dual_transport.cpp
+  dual/TransportController.cpp
+)
+add_dependencies(dual_transport dual_transport_scene)
+target_compile_definitions(dual_transport PRIVATE DUAL_TRANSPORT_SCENE="${dual_scene}")
+target_link_libraries(dual_transport PRIVATE WalkingControllerLibrary mujoco::mujoco glfw)
+add_executable(validate_transport_grasp tools/validate_transport_grasp.cpp)
+add_dependencies(validate_transport_grasp dual_transport_scene)
+target_include_directories(validate_transport_grasp PRIVATE include)
+target_link_libraries(validate_transport_grasp PRIVATE mujoco::mujoco Eigen3::Eigen Threads::Threads)
+add_test(NAME validate_transport_grasp COMMAND validate_transport_grasp "${dual_scene}")
+
 add_executable(lip_simulator_main
 lip_simulator_main.cpp
 )

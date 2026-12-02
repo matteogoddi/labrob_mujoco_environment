@@ -57,6 +57,13 @@ class MujocoUI {
     robot_opacity_ = static_cast<float>(opacity);
   }
 
+  void setCameraView(const mjtNum* target, double distance, double azimuth, double elevation) {
+    mju_copy3(cam_.lookat, target);
+    cam_.distance = distance;
+    cam_.azimuth = azimuth;
+    cam_.elevation = elevation;
+  }
+
   void render() {
     // get framebuffer viewport
     mjrRect viewport = {0, 0, 0, 0};

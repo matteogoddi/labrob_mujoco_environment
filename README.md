@@ -1,5 +1,7 @@
 实际双腕反馈版 CRG 的控制接口、仿真命令及当前验证限制见 [说明](docs/measured_wrist_admittance.md)。
 
+双 G1 平地转弯搬运提供仿真窗口、摩擦夹持测试和 follower CRG 开关对照。[运行与指标说明](docs/dual_g1_yaw_transport.md)
+
 ### PREREQUISITES 
 You need the following dependencies:
 - glfw3

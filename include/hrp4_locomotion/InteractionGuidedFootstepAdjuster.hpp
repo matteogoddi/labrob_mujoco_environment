@@ -39,6 +39,11 @@ class InteractionGuidedFootstepAdjuster {
     // number of future translation steps keeps the MPC preview populated
     // without allowing the queue to grow.
     bool continuous_straight_walking = false;
+    // Face-to-face transport requires one partner to step backwards.
+    bool allow_backward_steps = false;
+    // If positive, transport a point this far ahead of the feet on the
+    // commanded centerline. During a turn both partners orbit this point.
+    double payload_forward_offset_m = 0.0;
     int continuous_replanning_steps = 3;
     // Per-engagement safety boundary. The conservative module default remains
     // three; longer MuJoCo experiments may raise it in staged validation.

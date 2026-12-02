@@ -488,7 +488,7 @@ InteractionGuidedFootstepAdjuster::updateContinuousStraightPlan(
         0.001 * static_cast<double>(
             parameters_.single_support_duration_msec +
             parameters_.double_support_duration_msec);
-    if (applied_step_length <=
+    if (std::abs(applied_step_length) <=
         parameters_.command_deadband_mps * step_period_sec) {
       return result;
     }
@@ -701,14 +701,14 @@ double InteractionGuidedFootstepAdjuster::desiredStepLength(
           parameters_.double_support_duration_msec);
   return std::clamp(
       planar_command.x() * step_period_sec,
-      0.0,
+      parameters_.allow_backward_steps ? -parameters_.maximum_step_length_m : 0.0,
       parameters_.maximum_step_length_m);
 }
 
 double InteractionGuidedFootstepAdjuster::rateLimitedStepLength(
     double desired_step_length_m) const {
   const double lower_bound = std::max(
-      0.0,
+      parameters_.allow_backward_steps ? -parameters_.maximum_step_length_m : 0.0,
       last_applied_step_length_m_ -
           parameters_.maximum_step_length_change_m);
   const double upper_bound = std::min(
@@ -857,7 +857,9 @@ void InteractionGuidedFootstepAdjuster::validateParameters(
       parameters.minimum_yaw_hand_separation_m > 1.0 ||
       !std::isfinite(parameters.maximum_yaw_step_rad) ||
       parameters.maximum_yaw_step_rad <= 0.0 ||
-      parameters.maximum_yaw_step_rad > 0.008 ||
+      !std::isfinite(parameters.payload_forward_offset_m) ||
+      parameters.payload_forward_offset_m < 0 || parameters.payload_forward_offset_m > 1 ||
+      parameters.maximum_yaw_step_rad > (parameters.payload_forward_offset_m > 0 ? 0.035 : 0.008) ||
       !std::isfinite(parameters.maximum_yaw_step_change_rad) ||
       parameters.maximum_yaw_step_change_rad <= 0.0 ||
       parameters.maximum_yaw_step_change_rad >
@@ -865,7 +867,7 @@ void InteractionGuidedFootstepAdjuster::validateParameters(
       !std::isfinite(parameters.maximum_cumulative_yaw_rad) ||
       parameters.maximum_cumulative_yaw_rad <
           parameters.maximum_yaw_step_rad ||
-      parameters.maximum_cumulative_yaw_rad > 0.035 ||
+      parameters.maximum_cumulative_yaw_rad > (parameters.payload_forward_offset_m > 0 ? 0.35 : 0.035) ||
       parameters.interaction_activation_dwell_msec < 250) {
     throw std::invalid_argument(
         "phase-1 gait and interaction limits are invalid");
@@ -890,13 +892,16 @@ bool InteractionGuidedFootstepAdjuster::commandIsSupported(
   return std::abs(command.y()) <=
              unsupported_component_tolerance &&
          yaw_supported &&
-         command.x() >= -unsupported_component_tolerance &&
+         command.x() >= (parameters_.allow_backward_steps
+                             ? -parameters_.maximum_forward_velocity_mps
+                             : -unsupported_component_tolerance) &&
          command.x() <= parameters_.maximum_forward_velocity_mps;
 }
 
 bool InteractionGuidedFootstepAdjuster::commandIsActive(
     const Eigen::Vector3d& command) const {
-  return command.x() > parameters_.command_deadband_mps;
+  const double speed = parameters_.allow_backward_steps ? std::abs(command.x()) : command.x();
+  return speed > parameters_.command_deadband_mps;
 }
 
 bool InteractionGuidedFootstepAdjuster::handInteractionInputIsValid() const {
@@ -1343,6 +1348,12 @@ InteractionGuidedFootstepAdjuster::buildTurningPlanTail(
         std::cos(next_heading),
         0.0);
     gait_station += step_length_m * travel_axis;
+    // The feet lie behind the payload in each robot's own heading. Subtract
+    // the rotation of the lever so both robots transport a common point.
+    gait_station.x() += parameters_.payload_forward_offset_m *
+        (std::cos(current_heading) - std::cos(next_heading));
+    gait_station.y() += parameters_.payload_forward_offset_m *
+        (std::sin(current_heading) - std::sin(next_heading));
 
     if (support_foot == Foot::RIGHT) {
       const double support_yaw =

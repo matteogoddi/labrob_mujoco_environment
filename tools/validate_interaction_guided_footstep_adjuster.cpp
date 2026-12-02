@@ -99,6 +99,46 @@ int main() {
   labrob::InteractionGuidedFootstepAdjuster::Parameters parameters;
   parameters.enabled = true;
 
+  for (const bool allow_reverse : {false, true}) {
+    auto gait = parameters;
+    gait.continuous_straight_walking = true;
+    gait.allow_backward_steps = allow_reverse;
+    gait.yaw_gate.enabled = true;
+    labrob::InteractionGuidedFootstepAdjuster planner(gait);
+    auto reverse_data = makeStandingData(left_foot, right_foot, 2000);
+    planner.setPrescribedPlanarCommand(Eigen::Vector3d(-0.01, 0.0, 0.003));
+    const auto plan = planner.update(2000, left_foot, right_foot, reverse_data);
+    ok &= require(allow_reverse ? plan.plan_submitted : plan.command_rejected,
+                  "backward gait must require explicit opt-in");
+    if (allow_reverse) {
+      const auto& landing = reverse_data.footstep_plan.back().getFeetPlacement();
+      ok &= require(plan.applied_step_length_m < 0 && plan.applied_yaw_step_rad > 0 &&
+                    landing.getLeftFootConfiguration().p.x() < 0 &&
+                    landing.getRightFootConfiguration().p.x() < 0,
+                    "both feet must advance backwards while preserving positive yaw");
+    }
+  }
+
+  Eigen::Vector3d center_without_payload = Eigen::Vector3d::Zero();
+  for (const double offset : {0.0, 0.52}) {
+    auto gait = parameters;
+    gait.yaw_gate.enabled = true;
+    gait.payload_forward_offset_m = offset;
+    labrob::InteractionGuidedFootstepAdjuster planner(gait);
+    auto curved = makeStandingData(left_foot, right_foot, 2000);
+    planner.setPrescribedPlanarCommand(Eigen::Vector3d(0.01, 0.0, 0.003));
+    const auto plan = planner.update(2000, left_foot, right_foot, curved);
+    const auto& final = curved.footstep_plan.back().getFeetPlacement();
+    const Eigen::Vector3d center = 0.5 * (final.getLeftFootConfiguration().p +
+                                         final.getRightFootConfiguration().p);
+    const double yaw = plan.applied_yaw_step_rad;
+    ok &= require(plan.plan_submitted && yaw > 0, "offset transport must accept bounded yaw");
+    if (offset == 0) center_without_payload = center;
+    const Eigen::Vector3d origin_shift(1.0 - std::cos(yaw), -std::sin(yaw), 0);
+    ok &= require((center - center_without_payload).isApprox(offset * origin_shift, 1e-10),
+                  "turning feet must compensate the rotation of the payload lever");
+  }
+
   labrob::InteractionGuidedFootstepAdjuster adjuster(parameters);
   adjuster.setPrescribedPlanarCommand(
       Eigen::Vector3d(0.01, 0.0, 0.0));
