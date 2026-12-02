@@ -8,23 +8,35 @@ cmake --build build --target dual_transport -j4
 ./scripts/dual_transport_rviz
 ```
 
-启动脚本会加载本机 ROS 2 Foxy，首次运行构建右侧绘图面板，并打开 RViz。RViz 所需组件包括 ros-foxy-rviz2、robot_state_publisher、rviz_common、pluginlib、ROS Python 消息包与 Qt5 开发库。仿真本体使用原有 MuJoCo/WBC 环境。下面几个入口可以分别启动原生窗口、同时观察两个窗口，或做 CRG 对照。
+默认启动同一场 55 s 实验的两个窗口，左侧是 MuJoCo，右侧是 RViz。两边使用同一份物理状态。打开后可分别调整视角。结束时可以保留画面检查轨迹，关闭任一窗口会结束会话。`--close-on-finish` 让两个窗口在仿真结束时自动退出。
+
+[38.06 s 的双窗口运行截图](../reports/dual_g1_s/mujoco_rviz.png) · [40.39 s 的 follower ZMP 参考与接触实测曲线](../reports/dual_g1_s/rviz_zmp.png)
+
+脚本会加载本机 ROS 2 Foxy，并按需构建右侧绘图面板。RViz 需要 ros-foxy-rviz2、robot_state_publisher、rviz_common、pluginlib、ROS Python 消息包与 Qt5 开发库。原生窗口、独立 RViz 和配对实验也可以分别启动。
 
 ```bash
 ./build/dual_transport --course s --viewer --crg on --output /tmp/g1-s.csv
-./scripts/dual_transport_rviz --viewer --output /tmp/g1-s-rviz.csv
+./scripts/dual_transport_rviz --rviz-only --output /tmp/g1-s-rviz.csv
 python3 scripts/compare_dual_transport.py --course s --output build/dual-s-comparison
 ```
 
-`--course arc` 运行原先的 18 秒单弯。原生窗口接受 `--render-hz`，`--duration` 可以截短实验。RViz 在完整仿真结束后可保留最终画面和轨迹，添加 `--close-on-finish` 会随仿真退出。`--no-gui` 启动同样的 ROS 数据发布，适合无桌面的工具订阅。仿真输出的 CSV 保留 500 Hz 控制数据。`--poses` 可另存 S 弯的 125 Hz 实测位姿。
+`--course arc` 运行原先的 18 秒单弯。原生窗口接受 `--render-hz`，`--duration` 可以截短实验。`--no-gui` 在无窗口模式下运行同一场仿真并发布 ROS 数据。仿真输出的 CSV 保留 500 Hz 控制数据。`--poses` 可另存 S 弯的 125 Hz 实测位姿。
 
 ## 观察量
 
 - 两机模型、夹爪开度、腰关节角与箱体位姿都来自当前 MuJoCo 状态。四手夹持由夹爪对把手的有限法向力和摩擦产生。箱体有六个自由度，仿真启动时检查机器人与箱体的等式约束数量为零。
-- 四根足力箭头显示地面对脚的三维合力，两个 ZMP 标记分别从对应机器人的足底接触合力与对地面原点的总力矩计算。无有效竖直载荷时隐藏该机 ZMP。折线足印取自此刻步行控制器已经规划的后续落脚，会随重规划更新。
+- 在左侧 Displays 中可以分别开关 **Follower MPC preview** 和 **Leader MPC preview**。黄色折线显示对应机器人的 ZMP 规划，绿色折线显示质心（CoM）规划。两条线均从本次求解使用的滤波状态开始，标出未来 20 个预测点，每点相隔 0.1 s。黄点与绿点是这次求解向前一步（2 ms）的控制参考。预测失效时清除对应规划。
+- 青色圆点是从各机器人足底接触合力与对地面原点的总力矩计算的实测 ZMP。竖直合力小于或等于 1 N 时隐藏该机的实测点。两组标记有很小的显示高度偏移以便辨认。精确的世界系坐标分别发布在 `/dual/{follower,leader}/desired/zmp` 与 `/dual/{follower,leader}/feedback/contact_zmp`。
+- 足力箭头沿世界坐标系绘制，粉色表示地面接触合力，青蓝色表示 WBC 求解的足力，紫色表示残差估算足力。右侧面板分别显示两机当前步态阶段和支撑脚。地面的蓝色、橙色矩形分别表示规划中的左、右脚落点，随步行控制器重规划更新。
 - 箱体轨迹绘制实测位置。质心随左右换脚叠加横摆；配对报告的俯视图同时保留瞬时轨迹与一个步态周期内的平均路径，两轴使用相同长度比例。
-- 右侧腕力曲线显示箱体作用在两台 G1 各自左右手上的合力，可在合力大小和世界系 Fx/Fy/Fz 间切换。腰部图把两台实测腰关节角与 follower 的 CRG 附加偏航角分开绘制，角度单位为度。图形时间轴为仿真时间。
+- 右侧两个下拉框可以独立选图。默认上图显示箱体作用在四只手上的实测接触力（N），下图显示两机腰关节实测偏航与 follower 的 CRG 附加参考（度）。想查看 ZMP 跟踪时，选择 **Follower ZMP Y (m)** 或 **Leader ZMP Y (m)** 即可叠加该机的参考和实测曲线，也可以选 X 分量。时间轴使用仿真秒，底部箱体俯视轨迹的 X、Y 轴使用相同长度比例。
 - 本地观测使用非阻塞 Unix 数据报，慢速观察者可以跳帧。物理积分仍为每 1 ms 一步，WBC 每 2 ms 更新。原生窗口的绘图频率、新姿态频率与仿真时间推进倍率分别统计。桌面显示器自身的刷新率决定最终可见的刷新上限。
+
+### 手部模型
+
+MuJoCo 和 RViz 显示同一套对指滑动夹爪。指垫靠执行器提供法向力，靠接触摩擦承重，把手端部有实体限位。当前闭爪静态测试中，四手总竖直承载约 3.93 N，与 0.40 kg 箱体的重量一致。开爪后箱子落地。
+
+仓库也有 G1 配套的 Dex3-1 三指七关节模型。用 MuJoCo 3.4.0 把四只原版灵巧手直接放回当前 S 弯的腕部和把手位置检查，张指时食指与箱体的最大初始穿入约 53 mm，使用旧场景的闭指目标时约 54 mm。这样的初始姿态会污染用于 CRG 的腕力反馈。本实验保留摩擦夹爪。采用灵巧手时需要重新对齐掌心和把手、设定各指的夹持力，并重新验证开手释放和 S 弯中的腕力对照。
 
 ## 路线与配对实测
 
@@ -52,12 +64,14 @@ python3 scripts/compare_dual_transport.py --course s --output build/dual-s-compa
 
 ## 画面刷新与仿真时间
 
-在本机 RTX 3070 Ti、活动显示器 60 Hz 上，默认 RViz 单窗口完成了整段 55 s。1440 × 800 窗口每个完整的 5 s 墙钟区间测得 RViz 绘制 **154.0–166.7 FPS**，右侧图表重绘 **100.9–110.7 次/s**。观察程序平均接收 **114.6 个新物理状态/s**。24,491 个渲染间隔中有 19 个超过 16.67 ms。整个运行耗时约 151 s，仿真时间推进倍率为 **0.364×**。
+本机 RTX 3070 Ti Laptop GPU、60 Hz 显示器上，同时打开两个窗口完成了整段 55 s 的 S 弯。MuJoCo 平均绘制 99.95 FPS，每秒显示 99.83 个新物理姿态。RViz 在 32 个连续的 5 s 统计窗口内绘制 87.5–166.5 FPS，右侧曲线每秒重绘 88.5–111.4 次。仍有少量单帧超过 16.67 ms，MuJoCo 为 14 / 16,178，RViz 为 52 / 18,646。
 
-另一次同时显示 MuJoCo 和 RViz 的 10 s 单弯测试中，MuJoCo 平均绘制 **99.94 FPS**，其中每秒有 **92.88** 个画面使用了新物理姿态。桌面窗口标题会显示这两项指标与时间推进倍率。用以下命令可以在自己的机器上记录 RViz 帧率、间隔尾部和图表刷新率。
+55 s 仿真实际耗时 162.36 s，推进倍率为 0.339×。双窗运行的全部 27,501 个控制采样与同一工况无窗口运行的 CSV 逐字节一致。[双窗性能与数据校验记录](../reports/dual_g1_s/paired_frame_rates.json)
+
+MuJoCo 窗口标题显示绘制帧率、新物理姿态帧率与仿真时间推进倍率。要在本机记录双窗口的性能，运行下面的命令。RViz 每 5 个墙钟秒输出一次实际绘制帧率、帧间隔统计和图表重绘频率。
 
 ```bash
 G1_REPORT_FPS=1 ./scripts/dual_transport_rviz --course s --close-on-finish
 ```
 
-[55 秒实测位姿回放，60 FPS](../reports/dual_g1_s/s_carry_60fps.mp4) · [第 46.52 秒的实际 RViz 窗口](../reports/dual_g1_s/rviz_s_curve.png) · [逐窗口性能记录](../reports/dual_g1_s/rviz_frame_rates.json)
+[55 秒实测位姿回放，60 FPS](../reports/dual_g1_s/s_carry_60fps.mp4) · [旧版 RViz 单窗口截图](../reports/dual_g1_s/rviz_s_curve.png) · [旧版观察器性能记录](../reports/dual_g1_s/rviz_frame_rates.json)

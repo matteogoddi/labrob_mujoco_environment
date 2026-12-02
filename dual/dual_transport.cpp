@@ -313,7 +313,7 @@ int simulate(const Options& o, mjModel* m, mjData* d, int substeps, int floor, i
                      Vec3(-speed, 0, steering), false, lt);
 
         if (telemetry.due(k))
-            telemetry.publish(d, fctrl.walkingData(), lctrl.walkingData(), h, fctrl.torsoYawReference(), crg_active);
+            telemetry.publish(d, fctrl, lctrl, h, fctrl.torsoYawReference(), crg_active);
 
         follower_failures = fctrl.solverStatus() == 0 ? 0 : follower_failures + 1;
         leader_failures = lctrl.solverStatus() == 0 ? 0 : leader_failures + 1;

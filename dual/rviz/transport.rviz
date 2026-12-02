@@ -10,7 +10,7 @@ Visualization Manager:
   Enabled: true
   Global Options:
     Fixed Frame: world
-    Background Color: 40; 45; 54
+    Background Color: 41; 45; 51
     Frame Rate: 144
   Displays:
     - Class: rviz_default_plugins/Grid
@@ -21,13 +21,19 @@ Visualization Manager:
       Alpha: 0.28
       Line Style: {Value: Lines}
     - Class: rviz_default_plugins/RobotModel
-      Name: Follower G1
+      Name: Follower G1 measured pose
+      Alpha: 0.5
+      Visual Enabled: true
+      Collision Enabled: false
       Enabled: true
       Description Source: Topic
       Description Topic: {Value: /dual/follower/robot_description, Durability Policy: Transient Local, Reliability Policy: Reliable, Depth: 1}
       Update Interval: 0
     - Class: rviz_default_plugins/RobotModel
-      Name: Leader G1
+      Name: Leader G1 measured pose
+      Alpha: 0.5
+      Visual Enabled: true
+      Collision Enabled: false
       Enabled: true
       Description Source: Topic
       Description Topic: {Value: /dual/leader/robot_description, Durability Policy: Transient Local, Reliability Policy: Reliable, Depth: 1}
@@ -38,11 +44,19 @@ Visualization Manager:
       Description Source: Topic
       Description Topic: {Value: /dual/payload/robot_description, Durability Policy: Transient Local, Reliability Policy: Reliable, Depth: 1}
     - Class: rviz_default_plugins/MarkerArray
-      Name: Measured foot forces and ZMP
-      Topic: {Value: /dual/diagnostics, Depth: 1}
+      Name: Foot forces and contact ZMP
+      Topic: {Value: /dual/ground_diagnostics, Depth: 1}
       Enabled: true
     - Class: rviz_default_plugins/MarkerArray
-      Name: Planned footsteps
+      Name: Follower MPC preview (ZMP / CoM)
+      Topic: {Value: /dual/follower/mpc_preview, Depth: 1}
+      Enabled: true
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Leader MPC preview (ZMP / CoM)
+      Topic: {Value: /dual/leader/mpc_preview, Depth: 1}
+      Enabled: true
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Planned soles (left blue / right orange)
       Topic: {Value: /dual/footsteps, Durability Policy: Transient Local, Depth: 1}
       Enabled: true
     - Class: rviz_default_plugins/MarkerArray
@@ -53,6 +67,22 @@ Visualization Manager:
       Name: Measured payload trajectory
       Topic: {Value: /dual/payload/path, Durability Policy: Transient Local, Depth: 1}
       Enabled: true
+    - Class: rviz_default_plugins/TF
+      Name: Compare G1 frames
+      Enabled: false
+      Marker Scale: 0.08
+      Show Names: true
+      Show Arrows: false
+      Frames:
+        All Enabled: false
+        r1_pelvis: {Value: true}
+        r2_pelvis: {Value: true}
+        r1_waist_yaw_link: {Value: true}
+        r2_waist_yaw_link: {Value: true}
+        r1_left_ankle_roll_link: {Value: true}
+        r2_left_ankle_roll_link: {Value: true}
+        r1_right_ankle_roll_link: {Value: true}
+        r2_right_ankle_roll_link: {Value: true}
   Tools:
     - Class: rviz_default_plugins/Interact
     - Class: rviz_default_plugins/MoveCamera
@@ -62,9 +92,9 @@ Visualization Manager:
     Current:
       Class: rviz_default_plugins/Orbit
       Target Frame: dual_camera
-      Distance: 2.85
-      Pitch: 0.48
-      Yaw: -1.32
+      Distance: 2.80
+      Pitch: 0.36
+      Yaw: -1.18
       Focal Point: {X: 0.0, Y: 0.0, Z: 0.55}
 Window Geometry:
   QMainWindow State: 000000ff00000000fd0000000200000000000000e600000323fc0200000002fb000000100044006900730070006c00610079007301000000110000018f0000001700fffffffb0000001200530065006c0065006300740069006f006e01000001a60000018e0000001700ffffff000000010000017200000323fc0200000001fb00000014004c00690076006500200070006c006f007400730100000011000003230000001700ffffff0000033c0000032300000004000000040000000800000008fc0000000100000002000000010000000a0054006f006f006c00730100000000ffffffff0000000000000000

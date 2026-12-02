@@ -6,6 +6,7 @@
 
 #include <hrp4_locomotion/JointCommand.hpp>
 #include <hrp4_locomotion/RobotState.hpp>
+#include <hrp4_locomotion/WalkingObservation.hpp>
 
 namespace labrob { class WalkingData; }
 
@@ -29,6 +30,7 @@ class TransportController {
               const Eigen::Vector3d& gait_command, bool enable_compliance,
               labrob::JointCommand& torque);
   int solverStatus() const;
+  labrob::WalkingObservation observation() const;
   const labrob::WalkingData& walkingData() const;
   double torsoYawReference() const;
 

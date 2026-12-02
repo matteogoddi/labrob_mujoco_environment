@@ -205,5 +205,6 @@ void TransportController::update(const labrob::RobotState& state,
 
 int TransportController::solverStatus() const { return impl_->walking.getWBCSolverStatus(); }
 const labrob::WalkingData& TransportController::walkingData() const { return impl_->walking.walkingData(); }
+labrob::WalkingObservation TransportController::observation() const { return impl_->walking.observation(); }
 double TransportController::torsoYawReference() const { return impl_->yaw; }
 }  // namespace transport

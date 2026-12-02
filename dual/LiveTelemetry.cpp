@@ -1,4 +1,5 @@
 #include "LiveTelemetry.hpp"
+#include "TransportController.hpp"
 
 #include <hrp4_locomotion/WalkingData.hpp>
 #include <json/json.h>
@@ -151,8 +152,8 @@ bool LiveTelemetry::due(int tick) const {
   return true;
 }
 
-void LiveTelemetry::publish(const mjData* d, const labrob::WalkingData& follower_plan,
-    const labrob::WalkingData& leader_plan, const std::array<HandContact, 4>& hands,
+void LiveTelemetry::publish(const mjData* d, const TransportController& follower,
+    const TransportController& leader, const std::array<HandContact, 4>& hands,
     double yaw, bool crg) {
   auto& state = *impl_;
   Json::Value snapshot;
@@ -168,6 +169,27 @@ void LiveTelemetry::publish(const mjData* d, const labrob::WalkingData& follower
     obs["base"] = pose(d, robot.pelvis);
     obs["waist"] = d->qpos[robot.waist_q];
     for (const auto& joint : robot.joints) obs["joints"][joint.first] = d->qpos[joint.second];
+    const auto& controller = r == 0 ? follower : leader;
+    const auto& walking = controller.walkingData();
+    const auto control = controller.observation();
+    const auto position = [&](const Vec& local) { return xyz(robot.origin + robot.orientation * local); };
+    const auto phase = walking.footstep_plan.empty() ? labrob::WalkingState::Init : walking.getWalkingState();
+    obs["phase"] = labrob::to_string(phase);
+    obs["support"] = walking.footstep_plan.empty() ? "unknown" : "both";
+    if (phase == labrob::WalkingState::SingleSupport)
+      obs["support"] = walking.footstep_plan.front().getFeetPlacement().getSupportFoot() == labrob::Foot::LEFT ? "left" : "right";
+    obs["mpc_status"] = control.mpc_status;
+    obs["zmp_plan_dt"] = control.mpc_period;
+    obs["zmp_command"] = control.command ? position(control.command->zmp_pos_) : Json::Value();
+    obs["com_command"] = control.command ? position(control.command->com_pos_) : Json::Value();
+    obs["zmp_mpc_origin"] = control.initial ? position(control.initial->zmp_pos_) : Json::Value();
+    obs["com_mpc_origin"] = control.initial ? position(control.initial->com_pos_) : Json::Value();
+    auto& zmp_plan = obs["zmp_plan"] = Json::Value(Json::arrayValue);
+    auto& com_plan = obs["com_plan"] = Json::Value(Json::arrayValue);
+    for (const auto& step : control.horizon) {
+      zmp_plan.append(position(step.zmp_pos_));
+      com_plan.append(position(step.com_pos_));
+    }
     GroundWrench total;
     for (int side = 0; side < 2; ++side) {
       obs["hands"].append(xyz(hands[2*r+side].force));
@@ -177,10 +199,16 @@ void LiveTelemetry::publish(const mjData* d, const labrob::WalkingData& follower
       Json::Value foot;
       foot["p"] = xyz(w.force.z() > 1 ? w.pressureCentre() : Vec(VectorMap(d->xpos + 3*robot.feet[side])));
       foot["f"] = xyz(w.force);
+      const auto& wbc = control.wbc[side];
+      const auto& estimated = control.residual[side];
+      foot["wbc_p"] = wbc ? position(wbc->point) : Json::Value();
+      foot["wbc_f"] = wbc ? xyz(robot.orientation * wbc->force) : Json::Value();
+      foot["estimated_p"] = estimated ? position(estimated->point) : Json::Value();
+      foot["estimated_f"] = estimated ? xyz(robot.orientation * estimated->force) : Json::Value();
       obs["feet"].append(std::move(foot));
     }
     obs["zmp"] = total.force.z() > 1 ? xyz(total.pressureCentre()) : Json::Value();
-    obs["plan"] = robot.footsteps(r == 0 ? follower_plan : leader_plan);
+    obs["plan"] = robot.footsteps(walking);
     snapshot["robots"].append(std::move(obs));
   }
   const auto packet = Json::writeString(state.writer, snapshot);

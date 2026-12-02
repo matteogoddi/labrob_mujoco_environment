@@ -16,6 +16,7 @@
 #include <hrp4_locomotion/JointState.hpp>
 #include <hrp4_locomotion/RobotState.hpp>
 #include <hrp4_locomotion/WalkingData.hpp>
+#include <hrp4_locomotion/WalkingObservation.hpp>
 #include <hrp4_locomotion/utils.hpp>
 #include <hrp4_locomotion/WholeBodyController.hpp>
 #include <hrp4_locomotion/ResidualEstimator.hpp>
@@ -55,6 +56,7 @@ class WalkingManager {
 
   int64_t get_controller_frequency() const;
   const pinocchio::Model& getRobotModel() const;
+  WalkingObservation observation() const;
   const WalkingData& walkingData() const { return walking_data_; }
   void setTorsoComplianceReference(
       const Eigen::Vector3d& rpy_offset,

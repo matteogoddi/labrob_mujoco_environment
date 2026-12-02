@@ -2,8 +2,11 @@
 #pragma once
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <stdexcept>
 #include <vector>
+#include "dual/WindowLayout.hpp"
 
 // GLFW
 #include <GLFW/glfw3.h>
@@ -82,6 +85,8 @@ class MujocoUI {
   }
 
   void setWindowTitle(const char* title) { glfwSetWindowTitle(window_, title); }
+
+  void waitForInput() { glfwWaitEventsTimeout(.25); }
 
   void render() {
     // At most one GPU frame may be outstanding. Let it complete during the
@@ -297,6 +302,24 @@ class MujocoUI {
     window_ = glfwCreateWindow(transport_view ? 1024 : 1200, transport_view ? 720 : 900,
                                transport_view ? "Dual G1 transport" : "Demo", NULL, NULL);
     if (!window_) throw std::runtime_error("Cannot create MuJoCo OpenGL window");
+    const char* tile = std::getenv("G1_DUAL_SIDE_BY_SIDE");
+    if (transport_view && tile && tile[0] == '1') {
+      if (auto* monitor = glfwGetPrimaryMonitor()) {
+        int x, y, w, h, left = 0, top = 0, right = 0, bottom = 0;
+        glfwGetMonitorWorkarea(monitor, &x, &y, &w, &h);
+        const char* work = std::getenv("G1_DUAL_WORK_AREA");
+        int ax, ay, aw, ah;
+        if (work && std::sscanf(work, "%d,%d,%d,%d", &ax, &ay, &aw, &ah) == 4 && aw > 0 && ah > 0) {
+          x = ax; y = ay; w = aw; h = ah;
+        }
+        glfwPollEvents();
+        glfwGetWindowFrameSize(window_, &left, &top, &right, &bottom);
+        const auto pair = transport::pairLayout(w, h);
+        glfwSetWindowSize(window_, std::max(1, pair.width-left-right),
+                          std::max(1, pair.height-top-bottom));
+        glfwSetWindowPos(window_, x+pair.leftX+left, y+pair.top+top);
+      }
+    }
     glfwMakeContextCurrent(window_);
     glfwSwapInterval(transport_view ? 0 : 1);
 

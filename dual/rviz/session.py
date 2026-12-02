@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Start a private socket, two state publishers, RViz2 and the native simulator."""
+"""Show MuJoCo and the dual G1 RViz observer side by side."""
 import argparse
 from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
+import re
 import select
 import signal
 import socket
@@ -22,6 +23,39 @@ from models import make_models
 
 def executable(package, name):
     return str(Path(get_package_prefix(package)) / 'lib' / package / name)
+
+
+def x11_work_area():
+    """Return the primary monitor's usable rectangle in X11 desktop pixels.
+
+    With fractional scaling GLFW can report native mode dimensions while Qt
+    places windows in the larger XRandR desktop. Only the paired launcher
+    needs this correction. Other desktops can use their toolkit geometry.
+    """
+    if not os.getenv('DISPLAY'):
+        return None
+    try:
+        monitors = subprocess.check_output(['xrandr', '--listactivemonitors'], text=True,
+                                           stderr=subprocess.DEVNULL, timeout=1)
+        properties = subprocess.check_output(['xprop','-root','_NET_WORKAREA','_NET_CURRENT_DESKTOP'],
+                                             text=True, stderr=subprocess.DEVNULL, timeout=1)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    screens = re.findall(r'^\s*\d+:\s+(\S+)\s+(\d+)/\d+x(\d+)/\d+([+-]\d+)([+-]\d+)', monitors, re.M)
+    area = re.search(r'_NET_WORKAREA\(CARDINAL\) = ([\d, ]+)', properties)
+    current = re.search(r'_NET_CURRENT_DESKTOP\(CARDINAL\) = (\d+)', properties)
+    if not screens or not area:
+        return None
+    _, w, h, x, y = next((s for s in screens if '*' in s[0]), screens[0])
+    x, y, w, h = map(int,(x,y,w,h))
+    values = [int(v) for v in area[1].split(',')]
+    start = int(current[1]) * 4 if current else 0
+    if start + 4 > len(values):
+        return None
+    ax, ay, aw, ah = values[start:start+4]
+    left, top = max(x, ax), max(y, ay)
+    width, height = min(x+w, ax+aw)-left, min(y+h, ay+ah)-top
+    return f'{left},{top},{width},{height}' if width>0 and height>0 else None
 
 
 def stop(p):
@@ -68,9 +102,11 @@ def run(args, sim_args):
                 state.append(process([executable('robot_state_publisher','robot_state_publisher'),
                                       '--ros-args','-r','__ns:='+namespace,'--params-file',str(params),
                                       '--log-level','warn'], stdout=subprocess.DEVNULL))
+            paired = args.windows == 'both'
             view = None
-            if not args.no_gui:
+            if args.windows != 'none':
                 env = os.environ.copy()
+                env['G1_DUAL_SIDE_BY_SIDE'] = '1' if paired else '0'
                 env.setdefault('QT_FONT_DPI', '96')
                 env.setdefault('QT_ENABLE_HIGHDPI_SCALING','0')
                 env.setdefault('QT_SCALE_FACTOR','1')
@@ -87,7 +123,15 @@ def run(args, sim_args):
                 if not any(root in Path(p).resolve().parents for root in prefixes))
             env.setdefault('OPENBLAS_NUM_THREADS','1')
             env.setdefault('OMP_THREAD_LIMIT','1')
+            env['G1_DUAL_SIDE_BY_SIDE'] = '1' if paired else '0'
+            env['G1_DUAL_HOLD_FINAL'] = '1' if paired and not args.close_on_finish else '0'
+            if paired:
+                work_area = x11_work_area()
+                if work_area:
+                    env['G1_DUAL_WORK_AREA'] = work_area
             command = [str(sim), '--scene', str(scene), '--telemetry-socket',address] + sim_args
+            if paired:
+                command.append('--viewer')
             simulation = process(command, env=env)
             while rclpy.ok():
                 if select.select([server],[],[],.016)[0]:
@@ -110,9 +154,12 @@ def run(args, sim_args):
                     return view.returncode
                 if simulation.poll() is not None:
                     bridge.report_timing()
+                    if paired and simulation.returncode == 3:
+                        # The native viewer returns 3 when closed during a run.
+                        return 0
                     if simulation.returncode or not bridge.frames:
                         return simulation.returncode or 1
-                    if not view or args.close_on_finish:
+                    if paired or not view or args.close_on_finish:
                         return 0
                     # Keep rendering the completed path and the last robot pose
                     # until its RViz window is closed.
@@ -133,9 +180,16 @@ def main():
     parser = argparse.ArgumentParser(
         prog='dual_transport_rviz', description=__doc__, allow_abbrev=False,
         epilog='Simulator options include --course s|arc, --crg on|off, --duration SEC, '
-               '--output CSV, --viewer and --render-hz HZ.')
-    parser.add_argument('--no-gui',action='store_true',help='Publish the same ROS topics without RViz')
-    parser.add_argument('--close-on-finish',action='store_true',help='Close RViz when the simulator exits')
+               '--output CSV and --render-hz HZ.')
+    windows = parser.add_mutually_exclusive_group()
+    parser.set_defaults(windows='both')
+    windows.add_argument('--no-gui', dest='windows', action='store_const', const='none',
+                         help='Run the simulation and publish ROS topics with neither window open')
+    windows.add_argument('--rviz-only', dest='windows', action='store_const', const='rviz',
+                         help='Show the RViz observer with the native simulator running headless')
+    windows.add_argument('--viewer', dest='windows', action='store_const', const='both',
+                         help=argparse.SUPPRESS)  # Existing paired-view commands remain valid.
+    parser.add_argument('--close-on-finish',action='store_true',help='Close all windows when the simulation finishes')
     parser.add_argument('--binary',type=Path,default=root/'build/dual_transport')
     parser.add_argument('--scene',type=Path,default=root/'build/g1_mj_description/dual_g1_transport.xml')
     args, extra = parser.parse_known_args()

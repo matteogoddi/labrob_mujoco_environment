@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the small Foxy RViz plugin on demand, then launch the simulation session.
+# Build the Foxy visualization panel on demand, then start the paired windows.
 set -eo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export ROS_LOCALHOST_ONLY="${ROS_LOCALHOST_ONLY:-1}"

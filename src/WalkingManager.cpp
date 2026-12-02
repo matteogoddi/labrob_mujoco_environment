@@ -77,6 +77,57 @@ WalkingManager::WalkingManager() :
 
 }
 
+WalkingObservation WalkingManager::observation() const {
+    WalkingObservation result;
+    if (!ismpc_ptr_ || !whole_body_controller_ptr_ || t_msec_ <= 0) return result;
+    result.mpc_status = ismpc_ptr_->solverStatus();
+    result.mpc_period = ismpc_ptr_->periodSeconds();
+
+    if (whole_body_controller_ptr_->getSolverStatus() == 0) {
+        // Both resultants use LOCAL_WORLD_ALIGNED axes. The observer rotates
+        // these into the shared MuJoCo world, independently for each robot.
+        for (int i = 0; i < 2; ++i) {
+            const auto sole = i == 0 ? lsole_idx_ : rsole_idx_;
+            const auto& w = i == 0 ? whole_body_controller_ptr_->getLeftFootWrench()
+                                   : whole_body_controller_ptr_->getRightFootWrench();
+            const auto& point = sim_robot_data.oMf[sole].translation();
+            if (w.size() == 6 && w.allFinite() && point.allFinite())
+                result.wbc[i] = WalkingObservation::Force{point, w.head<3>()};
+            const auto& feedback_point = fb_robot_data.oMf[sole].translation();
+            if (estimated_force.size() == 6 && estimated_force.allFinite() && feedback_point.allFinite())
+                result.residual[i] = WalkingObservation::Force{feedback_point, estimated_force.segment<3>(3*i)};
+        }
+    }
+
+    // Re-evaluate the exact 2 ms reference used above by WBC, then roll this
+    // same solve out on its own 100 ms grid. The filtered state is still this
+    // tick's input and none of these integrators changes the controller state.
+    if (result.mpc_status != 0) return result;
+    const auto& x = ismpc_ptr_->getInputSequenceX();
+    const auto& y = ismpc_ptr_->getInputSequenceY();
+    const auto& z = ismpc_ptr_->getInputSequenceZ();
+    auto finite = [](const LIPState& state) {
+        return state.com_pos_.allFinite() && state.com_vel_.allFinite() && state.zmp_pos_.allFinite();
+    };
+    if (!finite(kf_LipState) || !x.size() || y.size() != x.size() || z.size() != x.size() ||
+        !x.allFinite() || !y.allFinite() || !z.allFinite()) return result;
+    const auto command = discrete_lip_dynamics_ptr_->integrate(kf_LipState, ismpc_ptr_->getInput());
+    if (!finite(command)) return result;
+    auto prediction = kf_LipState;
+    result.horizon.reserve(x.size());
+    for (Eigen::Index k = 0; k < x.size(); ++k) {
+        prediction = discrete_lip_dynamics_ptr_mpc_->integrate(prediction, {x[k], y[k], z[k]});
+        if (!finite(prediction)) {
+            result.horizon.clear();
+            return result;
+        }
+        result.horizon.push_back(prediction);
+    }
+    result.initial = kf_LipState;
+    result.command = command;
+    return result;
+}
+
 bool
 WalkingManager::init(const labrob::RobotState& initial_robot_state,
                      std::map<std::string, double>& armatures) {
@@ -487,7 +538,7 @@ bool WalkingManager::init(const labrob::RobotState& initial_robot_state,
 
     discrete_lip_dynamics_ptr_mpc_ = std::make_unique<labrob::DiscreteLIPDynamics>(
         std::sqrt(9.81 / com_target_height),
-        0.1 * controller_timestep_msec_
+        ismpc_ptr_->periodSeconds()
     );
 
     Kalman_Gain = Eigen::MatrixXd::Zero(2 * (njnt + 6), n_ekf_output);

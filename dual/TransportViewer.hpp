@@ -140,6 +140,24 @@ public:
                       << " gaps_over_16.67ms=" << late;
         }
         std::cerr << '\n';
+        const char* hold = std::getenv("G1_DUAL_HOLD_FINAL");
+        if (status == 0 && hold && hold[0] == '1' && !ui_->windowShouldClose()) {
+            // The final control tick may arrive between two drawings. Publish
+            // its exact measured pose to the display before waiting for input.
+            mju_copy(display_->qpos, pose_.data(), model_->nq);
+            display_->time = sim_time_;
+            mj_kinematics(model_, display_.get());
+            mj_comPos(model_, display_.get());
+            mj_camlight(model_, display_.get());
+            char title[128];
+            std::snprintf(title, sizeof(title),
+                          "Dual G1 transport   |   Finished at %.2f s   |   Close either window to exit", sim_time_);
+            ui_->setWindowTitle(title);
+            while (!ui_->windowShouldClose()) {
+                ui_->render();
+                ui_->waitForInput();
+            }
+        }
         return status;
     }
 
