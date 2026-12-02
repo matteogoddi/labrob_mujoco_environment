@@ -90,6 +90,9 @@ class InteractionGuidedFootstepAdjuster {
     // IS-MPC currently uses a world-axis-aligned support rectangle, so the
     // first validation is deliberately limited to about two degrees.
     double maximum_cumulative_yaw_rad = 0.035;
+    // A positive width makes each landed foot a station on the common payload
+    // path. Preserve the same stance width when rebuilding a turning formation.
+    double fixed_transport_stance_width_m = 0.0;
   };
 
   struct HandInteractionInput {

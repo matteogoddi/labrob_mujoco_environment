@@ -78,8 +78,8 @@ struct TransportController::Impl {
   double yaw = 0;
 
   Impl(const labrob::RobotState& initial, std::map<std::string, double>& armatures,
-       bool is_follower, double payload_forward_offset_m) : follower(is_follower) {
-    if (!walking.init(initial, armatures)) throw std::runtime_error("WalkingManager init failed");
+       bool is_follower, double payload_forward_offset_m, bool s_course) : follower(is_follower) {
+    if (!walking.init(initial, armatures, s_course, false)) throw std::runtime_error("WalkingManager init failed");
     labrob::InteractionGuidedFootstepAdjuster::Parameters gait;
     gait.enabled = true;
     gait.continuous_straight_walking = true;
@@ -96,9 +96,10 @@ struct TransportController::Impl {
     gait.double_support_duration_msec = 1500;
     gait.stopping_duration_msec = 2000;
     gait.yaw_gate.enabled = true;
-    gait.maximum_yaw_step_rad = 0.03;
-    gait.maximum_yaw_step_change_rad = 0.012;
-    gait.maximum_cumulative_yaw_rad = 0.32;
+    gait.maximum_yaw_step_rad = s_course ? 0.048 : 0.03;
+    gait.maximum_yaw_step_change_rad = s_course ? 0.015 : 0.012;
+    gait.maximum_cumulative_yaw_rad = s_course ? 0.7 : 0.32;
+    gait.fixed_transport_stance_width_m = s_course ? 0.270 : 0.0;
     walking.setInteractionGuidedGaitParameters(gait);
 
     if (follower) {
@@ -184,8 +185,8 @@ struct TransportController::Impl {
 };
 
 TransportController::TransportController(const labrob::RobotState& initial,
-    std::map<std::string, double> armatures, bool follower, double payload_forward_offset_m)
-    : impl_(std::make_unique<Impl>(initial, armatures, follower, payload_forward_offset_m)) {}
+    std::map<std::string, double> armatures, bool follower, double payload_forward_offset_m, bool s_course)
+    : impl_(std::make_unique<Impl>(initial, armatures, follower, payload_forward_offset_m, s_course)) {}
 TransportController::~TransportController() = default;
 
 void TransportController::update(const labrob::RobotState& state,
@@ -199,9 +200,10 @@ void TransportController::update(const labrob::RobotState& state,
   const int n = 2 * (impl_->walking.getRobotModel().nv - 6) + 18;
   if (measured_output.size() && measured_output.size() != n)
     throw std::invalid_argument("Unexpected sensor vector dimension");
-  impl_->walking.update(state, torque, measured_output.size() ? measured_output : Eigen::VectorXd::Zero(n));
+  impl_->walking.update(state, torque, measured_output.size() ? measured_output : Eigen::VectorXd::Zero(n), false);
 }
 
 int TransportController::solverStatus() const { return impl_->walking.getWBCSolverStatus(); }
+const labrob::WalkingData& TransportController::walkingData() const { return impl_->walking.walkingData(); }
 double TransportController::torsoYawReference() const { return impl_->yaw; }
 }  // namespace transport

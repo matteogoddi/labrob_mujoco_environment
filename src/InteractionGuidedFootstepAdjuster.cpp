@@ -285,7 +285,7 @@ InteractionGuidedFootstepAdjuster::update(
       walking_data.footstep_plan.front().getFeetPlacement();
   const bool turning =
       parameters_.yaw_gate.enabled &&
-      std::abs(applied_yaw_step) > 1.0e-12;
+      (parameters_.fixed_transport_stance_width_m > 0 || std::abs(applied_yaw_step) > 1.0e-12);
   const auto tail = turning
       ? buildTurningPlanTail(
             planned_standing_feet.getLeftFootConfiguration(),
@@ -502,7 +502,7 @@ InteractionGuidedFootstepAdjuster::updateContinuousStraightPlan(
         parameters_.maximum_continuous_translation_steps);
     const bool turning =
         parameters_.yaw_gate.enabled &&
-        std::abs(applied_yaw_step) > 1.0e-12;
+        (parameters_.fixed_transport_stance_width_m > 0 || std::abs(applied_yaw_step) > 1.0e-12);
     const auto tail = turning
         ? buildTurningPlanTail(
               planned_standing_feet.getLeftFootConfiguration(),
@@ -606,12 +606,17 @@ InteractionGuidedFootstepAdjuster::updateContinuousStraightPlan(
             completed_translation_steps);
   }
 
+  // At the last landing transfer directly from the supporting foot to the
+  // midpoint. A full transfer to the opposite foot followed by a reversal
+  // injects a second lateral load transfer with a heavy grasp still closed.
+  const bool center_stop = !keep_walking && entered_new_double_support &&
+      parameters_.fixed_transport_stance_width_m > 0;
   std::deque<FootstepPlanElement> candidate;
-  candidate.push_back(current_phase);
+  if (!center_stop) candidate.push_back(current_phase);
   if (keep_walking) {
     const bool turning =
         parameters_.yaw_gate.enabled &&
-        std::abs(applied_yaw_step) > 1.0e-12;
+        (parameters_.fixed_transport_stance_width_m > 0 || std::abs(applied_yaw_step) > 1.0e-12);
     const auto tail = turning
         ? buildTurningPlanTail(
               current_feet.getLeftFootConfiguration(),
@@ -640,7 +645,7 @@ InteractionGuidedFootstepAdjuster::updateContinuousStraightPlan(
     const DoubleSupportConfiguration stopped_feet(
         current_feet.getLeftFootConfiguration(),
         current_feet.getRightFootConfiguration(),
-        next_support_foot);
+        center_stop ? current_feet.getSupportFoot() : next_support_foot);
     candidate.emplace_back(
         stopped_feet,
         0.0,
@@ -825,6 +830,19 @@ void InteractionGuidedFootstepAdjuster::validateParameters(
     throw std::invalid_argument(
         "terminal standing duration must cover the MPC preview horizon");
   }
+  const bool fixed_formation = parameters.fixed_transport_stance_width_m > 0;
+  if (!std::isfinite(parameters.fixed_transport_stance_width_m) ||
+      parameters.fixed_transport_stance_width_m < 0 ||
+      (fixed_formation && (!parameters.continuous_straight_walking || !parameters.yaw_gate.enabled ||
+       parameters.payload_forward_offset_m <= 0 ||
+       parameters.fixed_transport_stance_width_m < parameters.minimum_step_width_m ||
+       parameters.fixed_transport_stance_width_m > parameters.maximum_step_width_m))) {
+    throw std::invalid_argument("Invalid fixed formation stance width");
+  }
+  const double yaw_step_limit = fixed_formation ? 0.065 :
+      (parameters.payload_forward_offset_m > 0 ? 0.035 : 0.008);
+  const double heading_limit = fixed_formation ? 0.7 :
+      (parameters.payload_forward_offset_m > 0 ? 0.35 : 0.035);
   if (!std::isfinite(parameters.swing_foot_height_m) ||
       parameters.swing_foot_height_m <= 0.0 ||
       !std::isfinite(parameters.command_deadband_mps) ||
@@ -859,7 +877,7 @@ void InteractionGuidedFootstepAdjuster::validateParameters(
       parameters.maximum_yaw_step_rad <= 0.0 ||
       !std::isfinite(parameters.payload_forward_offset_m) ||
       parameters.payload_forward_offset_m < 0 || parameters.payload_forward_offset_m > 1 ||
-      parameters.maximum_yaw_step_rad > (parameters.payload_forward_offset_m > 0 ? 0.035 : 0.008) ||
+      parameters.maximum_yaw_step_rad > yaw_step_limit ||
       !std::isfinite(parameters.maximum_yaw_step_change_rad) ||
       parameters.maximum_yaw_step_change_rad <= 0.0 ||
       parameters.maximum_yaw_step_change_rad >
@@ -867,7 +885,7 @@ void InteractionGuidedFootstepAdjuster::validateParameters(
       !std::isfinite(parameters.maximum_cumulative_yaw_rad) ||
       parameters.maximum_cumulative_yaw_rad <
           parameters.maximum_yaw_step_rad ||
-      parameters.maximum_cumulative_yaw_rad > (parameters.payload_forward_offset_m > 0 ? 0.35 : 0.035) ||
+      parameters.maximum_cumulative_yaw_rad > heading_limit ||
       parameters.interaction_activation_dwell_msec < 250) {
     throw std::invalid_argument(
         "phase-1 gait and interaction limits are invalid");
@@ -1247,7 +1265,8 @@ InteractionGuidedFootstepAdjuster::buildTurningPlanTail(
     bool include_starting,
     bool align_center_to_support_station,
     bool include_closing_step) const {
-  if (std::abs(yaw_step_rad) <= 1.0e-12) {
+  const bool fixed_formation = parameters_.fixed_transport_stance_width_m > 0;
+  if (!fixed_formation && std::abs(yaw_step_rad) <= 1.0e-12) {
     return buildStraightPlanTail(
         left_foot,
         right_foot,
@@ -1273,7 +1292,7 @@ InteractionGuidedFootstepAdjuster::buildTurningPlanTail(
   const double signed_measured_step_width =
       (left_foot.p - right_foot.p).dot(
           initial_lateral_axis);
-  const double step_width = std::clamp(
+  const double step_width = fixed_formation ? parameters_.fixed_transport_stance_width_m : std::clamp(
       std::abs(signed_measured_step_width),
       parameters_.minimum_step_width_m,
       parameters_.maximum_step_width_m);
@@ -1333,8 +1352,17 @@ InteractionGuidedFootstepAdjuster::buildTurningPlanTail(
   for (int step = 0;
        step < translation_step_count;
        ++step) {
-    const double current_heading =
+    const SE3& station_foot = support_foot == Foot::LEFT ? planned_left : planned_right;
+    const double current_heading = fixed_formation ? yawFromRotation(station_foot.R) :
         averageFootYaw(planned_left, planned_right);
+    if (fixed_formation) {
+      // The support foot was the last foot to land. Recover the exact station
+      // center from its known lateral offset instead of accumulating half-step
+      // heading/width errors across opposite turns and repeated replanning.
+      const double side = support_foot == Foot::LEFT ? left_side_sign : -left_side_sign;
+      const Eigen::Vector3d station_lateral(-std::sin(current_heading), std::cos(current_heading), 0);
+      gait_station = station_foot.p - 0.5 * side * step_width * station_lateral;
+    }
     const double next_heading =
         current_heading + yaw_step_rad;
     const double travel_heading =
@@ -1365,7 +1393,7 @@ InteractionGuidedFootstepAdjuster::buildTurningPlanTail(
       planned_left.p.z() = left_foot.p.z();
       setPoseYaw(
           planned_left,
-          2.0 * next_heading - support_yaw);
+          fixed_formation ? next_heading : 2.0 * next_heading - support_yaw);
     } else {
       const double support_yaw =
           yawFromRotation(planned_left.R);
@@ -1376,7 +1404,7 @@ InteractionGuidedFootstepAdjuster::buildTurningPlanTail(
       planned_right.p.z() = right_foot.p.z();
       setPoseYaw(
           planned_right,
-          2.0 * next_heading - support_yaw);
+          fixed_formation ? next_heading : 2.0 * next_heading - support_yaw);
     }
 
     tail.emplace_back(

@@ -163,6 +163,7 @@ add_custom_command(
 add_custom_target(dual_transport_scene DEPENDS "${dual_scene}")
 add_executable(dual_transport
   dual/dual_transport.cpp
+  dual/LiveTelemetry.cpp
   dual/TransportController.cpp
 )
 add_dependencies(dual_transport dual_transport_scene)
@@ -173,6 +174,9 @@ add_dependencies(validate_transport_grasp dual_transport_scene)
 target_include_directories(validate_transport_grasp PRIVATE include)
 target_link_libraries(validate_transport_grasp PRIVATE mujoco::mujoco Eigen3::Eigen Threads::Threads)
 add_test(NAME validate_transport_grasp COMMAND validate_transport_grasp "${dual_scene}")
+add_test(NAME validate_transport_telemetry COMMAND ${Python3_EXECUTABLE}
+  "${CMAKE_CURRENT_SOURCE_DIR}/tools/validate_transport_telemetry.py" $<TARGET_FILE:dual_transport>)
+set_tests_properties(validate_transport_telemetry PROPERTIES TIMEOUT 90)
 
 add_executable(lip_simulator_main
 lip_simulator_main.cpp

@@ -30,7 +30,9 @@ class WalkingManager {
  public:
   WalkingManager();
 
-  bool init(const labrob::RobotState& initial_robot_state, std::map<std::string, double> &armatures);
+  bool init(const labrob::RobotState& initial_robot_state, std::map<std::string, double>& armatures);
+  bool init(const labrob::RobotState& initial_robot_state, std::map<std::string, double>& armatures,
+            bool prioritize_transport_balance, bool record_diagnostics);
 
   LIPState updateKF(LIPState filtered, LIPState current, const Eigen::Vector3d &input);
 
@@ -48,8 +50,12 @@ class WalkingManager {
       Eigen::VectorXd actual_output
   );
 
+  void update(const labrob::RobotState& sim_robot_state, labrob::JointCommand& joint_command,
+              Eigen::VectorXd actual_output, bool record_diagnostics);
+
   int64_t get_controller_frequency() const;
   const pinocchio::Model& getRobotModel() const;
+  const WalkingData& walkingData() const { return walking_data_; }
   void setTorsoComplianceReference(
       const Eigen::Vector3d& rpy_offset,
       const Eigen::Vector3d& angular_velocity,

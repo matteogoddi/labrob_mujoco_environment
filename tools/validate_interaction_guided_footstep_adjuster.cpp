@@ -119,6 +119,58 @@ int main() {
     }
   }
 
+  // Alternating feet on the right and left robots must imply the same world
+  // payload center at every new station, including on the opposite bend.
+  for (const double sign : {-1., 1.}) {
+    auto gait = parameters;
+    gait.allow_backward_steps = true;
+    gait.continuous_straight_walking = true;
+    gait.yaw_gate.enabled = true;
+    gait.payload_forward_offset_m = .52;
+    gait.fixed_transport_stance_width_m = .24;
+    gait.maximum_yaw_step_rad = .05;
+    gait.maximum_yaw_step_change_rad = .04;
+    gait.maximum_cumulative_yaw_rad = .60;
+    gait.maximum_continuous_translation_steps = 12;
+    auto follower_plan = makeStandingData(left_foot, right_foot, 2000);
+    auto leader_plan = follower_plan;
+    gait.initial_support_foot = labrob::Foot::LEFT;
+    labrob::InteractionGuidedFootstepAdjuster follower(gait);
+    gait.initial_support_foot = labrob::Foot::RIGHT;
+    labrob::InteractionGuidedFootstepAdjuster leader(gait);
+    follower.setPrescribedPlanarCommand(Eigen::Vector3d(.01, 0, sign * .04));
+    leader.setPrescribedPlanarCommand(Eigen::Vector3d(-.01, 0, sign * .04));
+    const auto f = follower.update(2000, left_foot, right_foot, follower_plan);
+    const auto l = leader.update(2000, left_foot, right_foot, leader_plan);
+    ok &= require(f.plan_submitted && l.plan_submitted, "both formation planners must start");
+    for (size_t j = 0; j < follower_plan.footstep_plan.size(); ++j) {
+      const auto& phase = follower_plan.footstep_plan[j];
+      if (phase.getWalkingState() != labrob::WalkingState::DoubleSupport) continue;
+      const auto station = [&](const labrob::DoubleSupportConfiguration& feet) {
+        const auto& landing = feet.getSwingFootConfiguration();
+        const double side = feet.getSupportFoot() == labrob::Foot::LEFT ? -1. : 1.;
+        return Eigen::Vector3d(landing.p + landing.R *
+            Eigen::Vector3d(gait.payload_forward_offset_m, -side * .12, 0));
+      };
+      const auto f_station = station(phase.getFeetPlacement());
+      const auto l_station = station(leader_plan.footstep_plan[j].getFeetPlacement());
+      ok &= require((f_station + l_station - Eigen::Vector3d(1.04, 0, 0)).norm() < 1e-10,
+                    "oppositely facing robots must carry the same physical station");
+    }
+    while (follower_plan.getWalkingState() != labrob::WalkingState::DoubleSupport) {
+      follower_plan.t0 += follower_plan.footstep_plan.front().getDuration();
+      follower_plan.footstep_plan.pop_front();
+    }
+    const auto landed = follower_plan.footstep_plan.front().getFeetPlacement();
+    follower.setPrescribedPlanarCommand(Eigen::Vector3d::Zero());
+    const auto stop = follower.update(follower_plan.t0, landed.getLeftFootConfiguration(),
+                                     landed.getRightFootConfiguration(), follower_plan);
+    ok &= require(stop.stop_plan_committed && follower_plan.footstep_plan.size() == 2 &&
+                  follower_plan.getWalkingState() == labrob::WalkingState::Stopping &&
+                  follower_plan.footstep_plan.front().getFeetPlacement().getSupportFoot() == landed.getSupportFoot(),
+                  "last landing must transfer from the current support directly to centered standing");
+  }
+
   Eigen::Vector3d center_without_payload = Eigen::Vector3d::Zero();
   for (const double offset : {0.0, 0.52}) {
     auto gait = parameters;

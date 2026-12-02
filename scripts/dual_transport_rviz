@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Build the small Foxy RViz plugin on demand, then launch the simulation session.
+set -eo pipefail
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export ROS_LOCALHOST_ONLY="${ROS_LOCALHOST_ONLY:-1}"
+export G1_SIM_LIBRARY_PATH="${LD_LIBRARY_PATH:-}"
+source "/opt/ros/foxy/setup.bash"
+for option in "$@"; do
+  case "$option" in
+    --no-gui|--help|-h) exec /usr/bin/python3 -B "$root/dual/rviz/session.py" "$@" ;;
+  esac
+done
+build="$root/build/dual-rviz-plugin"
+install="$root/build/dual-rviz-install"
+cmake -S "$root/dual/rviz" -B "$build" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$install" >/dev/null
+cmake --build "$build" --parallel 2 >/dev/null
+cmake --install "$build" >/dev/null
+export AMENT_PREFIX_PATH="$install:${AMENT_PREFIX_PATH:-}"
+export LD_LIBRARY_PATH="$install/lib:${LD_LIBRARY_PATH:-}"
+exec /usr/bin/python3 -B "$root/dual/rviz/session.py" "$@"

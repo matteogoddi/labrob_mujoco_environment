@@ -1,0 +1,540 @@
+{
+  "measurement": "Wall-clock timings on this workstation. RViz OGRE frames, Qt chart paints with fresh sensor samples, and received snapshot rates are independent. Frame counters are measured in full 5 s wall-clock windows; Unix datagram timing covers the complete run. The optional dual-window trial included screenshot capture and other CPU work. These are application timings, not monitor scanout.",
+  "standalone_rviz_s": {
+    "duration_s": 55,
+    "rviz_profile_windows_wall_s": 5,
+    "viewport_px": [
+      1440,
+      800
+    ],
+    "render_fps_range": [
+      154.0,
+      166.7
+    ],
+    "plot_hz_range": [
+      100.9,
+      110.7
+    ],
+    "frame_p95_ms_range": [
+      7.3,
+      8.46
+    ],
+    "late_frames_over_60hz_period": 19,
+    "measured_frame_intervals": 24491,
+    "rviz_windows": [
+      {
+        "render_fps": 154.0,
+        "frame_p95_ms": 7.43,
+        "over_16_67_ms": 3,
+        "frame_intervals": 770,
+        "fresh_plot_paints_hz": 102.3,
+        "mean_plot_paint_ms": 0.45
+      },
+      {
+        "render_fps": 162.5,
+        "frame_p95_ms": 7.8,
+        "over_16_67_ms": 3,
+        "frame_intervals": 812,
+        "fresh_plot_paints_hz": 105.1,
+        "mean_plot_paint_ms": 0.58
+      },
+      {
+        "render_fps": 166.7,
+        "frame_p95_ms": 7.8,
+        "over_16_67_ms": 0,
+        "frame_intervals": 833,
+        "fresh_plot_paints_hz": 103.9,
+        "mean_plot_paint_ms": 0.59
+      },
+      {
+        "render_fps": 166.2,
+        "frame_p95_ms": 7.94,
+        "over_16_67_ms": 0,
+        "frame_intervals": 831,
+        "fresh_plot_paints_hz": 104.1,
+        "mean_plot_paint_ms": 0.65
+      },
+      {
+        "render_fps": 165.1,
+        "frame_p95_ms": 7.8,
+        "over_16_67_ms": 0,
+        "frame_intervals": 825,
+        "fresh_plot_paints_hz": 105.1,
+        "mean_plot_paint_ms": 0.71
+      },
+      {
+        "render_fps": 166.7,
+        "frame_p95_ms": 7.75,
+        "over_16_67_ms": 0,
+        "frame_intervals": 833,
+        "fresh_plot_paints_hz": 104.3,
+        "mean_plot_paint_ms": 0.72
+      },
+      {
+        "render_fps": 165.3,
+        "frame_p95_ms": 7.9,
+        "over_16_67_ms": 0,
+        "frame_intervals": 826,
+        "fresh_plot_paints_hz": 105.0,
+        "mean_plot_paint_ms": 0.77
+      },
+      {
+        "render_fps": 166.7,
+        "frame_p95_ms": 7.8,
+        "over_16_67_ms": 0,
+        "frame_intervals": 833,
+        "fresh_plot_paints_hz": 101.7,
+        "mean_plot_paint_ms": 0.79
+      },
+      {
+        "render_fps": 164.9,
+        "frame_p95_ms": 7.72,
+        "over_16_67_ms": 0,
+        "frame_intervals": 824,
+        "fresh_plot_paints_hz": 105.2,
+        "mean_plot_paint_ms": 0.83
+      },
+      {
+        "render_fps": 159.8,
+        "frame_p95_ms": 7.92,
+        "over_16_67_ms": 0,
+        "frame_intervals": 798,
+        "fresh_plot_paints_hz": 105.6,
+        "mean_plot_paint_ms": 0.83
+      },
+      {
+        "render_fps": 158.4,
+        "frame_p95_ms": 8.17,
+        "over_16_67_ms": 2,
+        "frame_intervals": 792,
+        "fresh_plot_paints_hz": 107.9,
+        "mean_plot_paint_ms": 1.04
+      },
+      {
+        "render_fps": 157.5,
+        "frame_p95_ms": 8.24,
+        "over_16_67_ms": 4,
+        "frame_intervals": 787,
+        "fresh_plot_paints_hz": 103.9,
+        "mean_plot_paint_ms": 1.29
+      },
+      {
+        "render_fps": 159.5,
+        "frame_p95_ms": 8.34,
+        "over_16_67_ms": 1,
+        "frame_intervals": 797,
+        "fresh_plot_paints_hz": 100.9,
+        "mean_plot_paint_ms": 1.33
+      },
+      {
+        "render_fps": 161.4,
+        "frame_p95_ms": 8.05,
+        "over_16_67_ms": 0,
+        "frame_intervals": 807,
+        "fresh_plot_paints_hz": 105.3,
+        "mean_plot_paint_ms": 1.31
+      },
+      {
+        "render_fps": 165.3,
+        "frame_p95_ms": 7.78,
+        "over_16_67_ms": 1,
+        "frame_intervals": 826,
+        "fresh_plot_paints_hz": 105.9,
+        "mean_plot_paint_ms": 0.98
+      },
+      {
+        "render_fps": 155.7,
+        "frame_p95_ms": 8.46,
+        "over_16_67_ms": 3,
+        "frame_intervals": 778,
+        "fresh_plot_paints_hz": 104.9,
+        "mean_plot_paint_ms": 0.93
+      },
+      {
+        "render_fps": 164.8,
+        "frame_p95_ms": 8.0,
+        "over_16_67_ms": 0,
+        "frame_intervals": 823,
+        "fresh_plot_paints_hz": 105.6,
+        "mean_plot_paint_ms": 0.87
+      },
+      {
+        "render_fps": 165.4,
+        "frame_p95_ms": 7.92,
+        "over_16_67_ms": 0,
+        "frame_intervals": 827,
+        "fresh_plot_paints_hz": 106.5,
+        "mean_plot_paint_ms": 0.9
+      },
+      {
+        "render_fps": 160.0,
+        "frame_p95_ms": 7.93,
+        "over_16_67_ms": 0,
+        "frame_intervals": 800,
+        "fresh_plot_paints_hz": 107.1,
+        "mean_plot_paint_ms": 0.99
+      },
+      {
+        "render_fps": 166.0,
+        "frame_p95_ms": 7.59,
+        "over_16_67_ms": 0,
+        "frame_intervals": 830,
+        "fresh_plot_paints_hz": 107.7,
+        "mean_plot_paint_ms": 0.93
+      },
+      {
+        "render_fps": 165.4,
+        "frame_p95_ms": 7.57,
+        "over_16_67_ms": 1,
+        "frame_intervals": 827,
+        "fresh_plot_paints_hz": 104.9,
+        "mean_plot_paint_ms": 0.97
+      },
+      {
+        "render_fps": 158.3,
+        "frame_p95_ms": 7.97,
+        "over_16_67_ms": 1,
+        "frame_intervals": 791,
+        "fresh_plot_paints_hz": 107.7,
+        "mean_plot_paint_ms": 1.04
+      },
+      {
+        "render_fps": 166.4,
+        "frame_p95_ms": 7.58,
+        "over_16_67_ms": 0,
+        "frame_intervals": 831,
+        "fresh_plot_paints_hz": 106.4,
+        "mean_plot_paint_ms": 0.97
+      },
+      {
+        "render_fps": 166.5,
+        "frame_p95_ms": 7.59,
+        "over_16_67_ms": 0,
+        "frame_intervals": 832,
+        "fresh_plot_paints_hz": 103.5,
+        "mean_plot_paint_ms": 0.98
+      },
+      {
+        "render_fps": 166.3,
+        "frame_p95_ms": 7.51,
+        "over_16_67_ms": 0,
+        "frame_intervals": 831,
+        "fresh_plot_paints_hz": 110.3,
+        "mean_plot_paint_ms": 1.05
+      },
+      {
+        "render_fps": 165.2,
+        "frame_p95_ms": 7.66,
+        "over_16_67_ms": 0,
+        "frame_intervals": 825,
+        "fresh_plot_paints_hz": 103.0,
+        "mean_plot_paint_ms": 1.03
+      },
+      {
+        "render_fps": 166.7,
+        "frame_p95_ms": 7.59,
+        "over_16_67_ms": 0,
+        "frame_intervals": 833,
+        "fresh_plot_paints_hz": 101.7,
+        "mean_plot_paint_ms": 1.04
+      },
+      {
+        "render_fps": 165.9,
+        "frame_p95_ms": 7.3,
+        "over_16_67_ms": 0,
+        "frame_intervals": 829,
+        "fresh_plot_paints_hz": 110.7,
+        "mean_plot_paint_ms": 1.11
+      },
+      {
+        "render_fps": 164.3,
+        "frame_p95_ms": 7.51,
+        "over_16_67_ms": 0,
+        "frame_intervals": 821,
+        "fresh_plot_paints_hz": 107.9,
+        "mean_plot_paint_ms": 1.1
+      },
+      {
+        "render_fps": 164.0,
+        "frame_p95_ms": 7.87,
+        "over_16_67_ms": 0,
+        "frame_intervals": 819,
+        "fresh_plot_paints_hz": 102.6,
+        "mean_plot_paint_ms": 1.13
+      }
+    ],
+    "fresh_telemetry_windows": [
+      {
+        "fresh_samples_wall_hz": 120.2,
+        "sim_time_s": 2.36
+      },
+      {
+        "fresh_samples_wall_hz": 118.0,
+        "sim_time_s": 4.35
+      },
+      {
+        "fresh_samples_wall_hz": 107.2,
+        "sim_time_s": 6.23
+      },
+      {
+        "fresh_samples_wall_hz": 107.0,
+        "sim_time_s": 8.06
+      },
+      {
+        "fresh_samples_wall_hz": 108.5,
+        "sim_time_s": 9.92
+      },
+      {
+        "fresh_samples_wall_hz": 106.9,
+        "sim_time_s": 11.73
+      },
+      {
+        "fresh_samples_wall_hz": 112.9,
+        "sim_time_s": 13.55
+      },
+      {
+        "fresh_samples_wall_hz": 100.2,
+        "sim_time_s": 15.45
+      },
+      {
+        "fresh_samples_wall_hz": 121.6,
+        "sim_time_s": 17.22
+      },
+      {
+        "fresh_samples_wall_hz": 110.4,
+        "sim_time_s": 19.01
+      },
+      {
+        "fresh_samples_wall_hz": 135.0,
+        "sim_time_s": 20.63
+      },
+      {
+        "fresh_samples_wall_hz": 111.1,
+        "sim_time_s": 22.43
+      },
+      {
+        "fresh_samples_wall_hz": 105.4,
+        "sim_time_s": 24.19
+      },
+      {
+        "fresh_samples_wall_hz": 117.4,
+        "sim_time_s": 26.0
+      },
+      {
+        "fresh_samples_wall_hz": 119.2,
+        "sim_time_s": 27.71
+      },
+      {
+        "fresh_samples_wall_hz": 107.2,
+        "sim_time_s": 29.32
+      },
+      {
+        "fresh_samples_wall_hz": 110.8,
+        "sim_time_s": 31.16
+      },
+      {
+        "fresh_samples_wall_hz": 107.6,
+        "sim_time_s": 32.93
+      },
+      {
+        "fresh_samples_wall_hz": 117.7,
+        "sim_time_s": 34.7
+      },
+      {
+        "fresh_samples_wall_hz": 119.8,
+        "sim_time_s": 36.48
+      },
+      {
+        "fresh_samples_wall_hz": 120.5,
+        "sim_time_s": 38.22
+      },
+      {
+        "fresh_samples_wall_hz": 118.5,
+        "sim_time_s": 39.91
+      },
+      {
+        "fresh_samples_wall_hz": 114.1,
+        "sim_time_s": 41.66
+      },
+      {
+        "fresh_samples_wall_hz": 106.6,
+        "sim_time_s": 43.62
+      },
+      {
+        "fresh_samples_wall_hz": 119.6,
+        "sim_time_s": 45.36
+      },
+      {
+        "fresh_samples_wall_hz": 110.5,
+        "sim_time_s": 47.21
+      },
+      {
+        "fresh_samples_wall_hz": 102.5,
+        "sim_time_s": 49.13
+      },
+      {
+        "fresh_samples_wall_hz": 138.1,
+        "sim_time_s": 50.69
+      },
+      {
+        "fresh_samples_wall_hz": 132.2,
+        "sim_time_s": 52.4
+      },
+      {
+        "fresh_samples_wall_hz": 102.5,
+        "sim_time_s": 54.45
+      }
+    ],
+    "telemetry_total": {
+      "states": 17302,
+      "fresh_hz": 114.6,
+      "interval_p95_ms": 11.54,
+      "gaps_over_16_67_ms": 6,
+      "intervals": 17301,
+      "realtime_factor": 0.364
+    },
+    "simulator_datagrams": {
+      "sent": 17305,
+      "send_dropped": 0
+    }
+  },
+  "optional_native_and_rviz_arc": {
+    "duration_s": 10,
+    "rviz_profile_windows_wall_s": 5,
+    "viewport_px": [
+      1440,
+      800
+    ],
+    "render_fps_range": [
+      60.5,
+      87.1
+    ],
+    "plot_hz_range": [
+      34.0,
+      75.6
+    ],
+    "frame_p95_ms_range": [
+      14.35,
+      19.21
+    ],
+    "late_frames_over_60hz_period": 239,
+    "measured_frame_intervals": 2806,
+    "rviz_windows": [
+      {
+        "render_fps": 76.4,
+        "frame_p95_ms": 14.35,
+        "over_16_67_ms": 4,
+        "frame_intervals": 382,
+        "fresh_plot_paints_hz": 75.6,
+        "mean_plot_paint_ms": 0.9
+      },
+      {
+        "render_fps": 70.4,
+        "frame_p95_ms": 14.86,
+        "over_16_67_ms": 4,
+        "frame_intervals": 351,
+        "fresh_plot_paints_hz": 70.4,
+        "mean_plot_paint_ms": 1.17
+      },
+      {
+        "render_fps": 69.5,
+        "frame_p95_ms": 15.24,
+        "over_16_67_ms": 1,
+        "frame_intervals": 347,
+        "fresh_plot_paints_hz": 69.5,
+        "mean_plot_paint_ms": 1.16
+      },
+      {
+        "render_fps": 64.4,
+        "frame_p95_ms": 19.21,
+        "over_16_67_ms": 41,
+        "frame_intervals": 321,
+        "fresh_plot_paints_hz": 64.4,
+        "mean_plot_paint_ms": 1.26
+      },
+      {
+        "render_fps": 66.3,
+        "frame_p95_ms": 16.76,
+        "over_16_67_ms": 26,
+        "frame_intervals": 331,
+        "fresh_plot_paints_hz": 66.3,
+        "mean_plot_paint_ms": 1.31
+      },
+      {
+        "render_fps": 67.5,
+        "frame_p95_ms": 16.39,
+        "over_16_67_ms": 17,
+        "frame_intervals": 337,
+        "fresh_plot_paints_hz": 67.5,
+        "mean_plot_paint_ms": 1.39
+      },
+      {
+        "render_fps": 87.1,
+        "frame_p95_ms": 16.67,
+        "over_16_67_ms": 23,
+        "frame_intervals": 435,
+        "fresh_plot_paints_hz": 34.0,
+        "mean_plot_paint_ms": 1.54
+      },
+      {
+        "render_fps": 60.5,
+        "frame_p95_ms": 18.1,
+        "over_16_67_ms": 123,
+        "frame_intervals": 302,
+        "fresh_plot_paints_hz": 60.5,
+        "mean_plot_paint_ms": 1.65
+      }
+    ],
+    "fresh_telemetry_windows": [
+      {
+        "fresh_samples_wall_hz": 79.9,
+        "sim_time_s": 0.87
+      },
+      {
+        "fresh_samples_wall_hz": 109.2,
+        "sim_time_s": 2.34
+      },
+      {
+        "fresh_samples_wall_hz": 104.8,
+        "sim_time_s": 3.57
+      },
+      {
+        "fresh_samples_wall_hz": 108.8,
+        "sim_time_s": 4.88
+      },
+      {
+        "fresh_samples_wall_hz": 105.8,
+        "sim_time_s": 5.99
+      },
+      {
+        "fresh_samples_wall_hz": 109.0,
+        "sim_time_s": 7.21
+      },
+      {
+        "fresh_samples_wall_hz": 47.5,
+        "sim_time_s": 7.7
+      },
+      {
+        "fresh_samples_wall_hz": 101.0,
+        "sim_time_s": 8.89
+      }
+    ],
+    "simulator_datagrams": {
+      "sent": 5001,
+      "send_dropped": 0
+    },
+    "native": {
+      "simulated_s": 10.0,
+      "wall_s": 43.4399,
+      "realtime_factor": 0.230203,
+      "target_hz": 100.0,
+      "frames": 4291.0,
+      "render_hz": 99.9391,
+      "fresh_pose_hz": 92.8821,
+      "p95_ms": 11.3514,
+      "p99_ms": 12.7193,
+      "max_ms": 30.7037,
+      "67ms": 8.0
+    }
+  }
+}

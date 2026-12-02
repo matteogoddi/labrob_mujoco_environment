@@ -1,4 +1,10 @@
 
+#pragma once
+
+#include <algorithm>
+#include <stdexcept>
+#include <vector>
+
 // GLFW
 #include <GLFW/glfw3.h>
 
@@ -9,24 +15,30 @@ namespace labrob {
 class MujocoUI {
  public:
   ~MujocoUI() {
-    // close GLFW, free visualization storage
-    glfwTerminate();
     mjv_freeScene(&scn_);
-    mjr_freeContext(&con_);
-
-    delete mujoco_ui_ptr_;
+    if (window_) {
+      mjr_freeContext(&con_);
+      glfwDestroyWindow(window_);
+    }
+    glfwTerminate();
+    mujoco_ui_ptr_ = nullptr;
   }
 
   static MujocoUI* getInstance() {
     return mujoco_ui_ptr_;
   }
 
-  static MujocoUI* getInstance(mjModel* model_ptr, mjData* data_ptr) {
+  static MujocoUI* getInstance(mjModel* model_ptr, mjData* data_ptr, bool transport_view = false) {
     if (mujoco_ui_ptr_) {
       return mujoco_ui_ptr_;
     } else {
       mujoco_ui_ptr_ = new MujocoUI();
-      mujoco_ui_ptr_->init(model_ptr, data_ptr);
+      try {
+        mujoco_ui_ptr_->init(model_ptr, data_ptr, transport_view);
+      } catch (...) {
+        delete mujoco_ui_ptr_;
+        throw;
+      }
       return mujoco_ui_ptr_;
     }
   }
@@ -64,13 +76,29 @@ class MujocoUI {
     cam_.elevation = elevation;
   }
 
+  void translateCamera(double dx, double dy) {
+    cam_.lookat[0] += dx;
+    cam_.lookat[1] += dy;
+  }
+
+  void setWindowTitle(const char* title) { glfwSetWindowTitle(window_, title); }
+
   void render() {
+    // At most one GPU frame may be outstanding. Let it complete during the
+    // wall-clock pacing interval instead of spinning beside the WBC worker.
+    if (transport_view_) mjr_finish();
     // get framebuffer viewport
     mjrRect viewport = {0, 0, 0, 0};
     glfwGetFramebufferSize(window_, &viewport.width, &viewport.height);
 
     // update scene and render
     mjv_updateScene(model_ptr_, data_ptr_, &opt_, NULL, &cam_, mjCAT_ALL, &scn_);
+    if (!duplicate_mesh_.empty()) {
+      auto end = std::remove_if(scn_.geoms, scn_.geoms + scn_.ngeom, [this](const mjvGeom& g) {
+        return g.objtype == mjOBJ_GEOM && g.objid >= 0 && duplicate_mesh_[g.objid];
+      });
+      scn_.ngeom = static_cast<int>(end - scn_.geoms);
+    }
 
     // Adjust only robot-body geometry, preserving the floor and opaque
     // force arrows/markers added below. Keep intentionally invisible geoms
@@ -154,7 +182,6 @@ class MujocoUI {
 
     mjr_render(viewport, &scn_, &con_);
 
-    // swap OpenGL buffers (blocking call due to v-sync)
     glfwSwapBuffers(window_);
 
     // process pending GUI events, call GLFW callbacks
@@ -246,7 +273,7 @@ class MujocoUI {
  protected:
   MujocoUI() = default;
 
-  void init(mjModel* model_ptr, mjData* data_ptr) {
+  void init(mjModel* model_ptr, mjData* data_ptr, bool transport_view) {
     auto& mujoco_ui = *mujoco_ui_ptr_;
 
     mujoco_ui.model_ptr_ = model_ptr;
@@ -265,11 +292,13 @@ class MujocoUI {
     mujoco_ui.left_force_enabled_ = false;
     mujoco_ui.right_force_enabled_ = false;
 
-    // init GLFW, create window, make OpenGL context current, request v-sync
-    glfwInit();
-    window_ = glfwCreateWindow(1200, 900, "Demo", NULL, NULL);
+    transport_view_ = transport_view;
+    if (!glfwInit()) throw std::runtime_error("Cannot initialize GLFW display");
+    window_ = glfwCreateWindow(transport_view ? 1024 : 1200, transport_view ? 720 : 900,
+                               transport_view ? "Dual G1 transport" : "Demo", NULL, NULL);
+    if (!window_) throw std::runtime_error("Cannot create MuJoCo OpenGL window");
     glfwMakeContextCurrent(window_);
-    glfwSwapInterval(1);
+    glfwSwapInterval(transport_view ? 0 : 1);
 
     // initialize visualization data structures
     mjv_defaultCamera(&cam_);
@@ -278,8 +307,8 @@ class MujocoUI {
     mjr_defaultContext(&con_);
 
     // Visualize contact points and contact forces
-    opt_.flags[mjVIS_CONTACTPOINT] = true;
-    opt_.flags[mjVIS_CONTACTFORCE] = true;
+    opt_.flags[mjVIS_CONTACTPOINT] = !transport_view;
+    opt_.flags[mjVIS_CONTACTFORCE] = !transport_view;
     // Use explicit robot opacity in render(), without MuJoCo's additional
     // global transparency multiplier.
     opt_.flags[mjVIS_TRANSPARENT] = false;
@@ -288,6 +317,27 @@ class MujocoUI {
 
     // create scene and context
     mjv_makeScene(model_ptr_, &scn_, 5000);
+    if (transport_view) {
+      scn_.flags[mjRND_SHADOW] = 0;
+      scn_.flags[mjRND_REFLECTION] = 0;
+      // Some G1 links carry a second, coincident copy of their visual STL
+      // for collision. Keep the colored visual mesh; physics retains both.
+      duplicate_mesh_.resize(model_ptr->ngeom, false);
+      for (int i = 0; i < model_ptr->ngeom; ++i) {
+        if (model_ptr->geom_type[i] != mjGEOM_MESH || model_ptr->geom_group[i] != 0) continue;
+        const int body = model_ptr->geom_bodyid[i];
+        const int first = model_ptr->body_geomadr[body];
+        for (int j = first; j < first + model_ptr->body_geomnum[body]; ++j) {
+          if (model_ptr->geom_group[j] == 1 && model_ptr->geom_type[j] == mjGEOM_MESH &&
+              model_ptr->geom_dataid[i] == model_ptr->geom_dataid[j] &&
+              std::equal(model_ptr->geom_pos + 3*i, model_ptr->geom_pos + 3*i + 3, model_ptr->geom_pos + 3*j) &&
+              std::equal(model_ptr->geom_quat + 4*i, model_ptr->geom_quat + 4*i + 4, model_ptr->geom_quat + 4*j)) {
+            duplicate_mesh_[i] = true;
+            break;
+          }
+        }
+      }
+    }
     mjr_makeContext(model_ptr_, &con_, mjFONTSCALE_100);
 
     // install GLFW mouse callbacks
@@ -325,10 +375,12 @@ class MujocoUI {
   // Mujoco visualization:
   mjvCamera cam_;                      // abstract camera
   mjvOption opt_;                      // visualization options
-  mjvScene scn_;                       // abstract scene
-  mjrContext con_;                     // custom GPU context
+  mjvScene scn_{};                     // abstract scene
+  mjrContext con_{};                   // custom GPU context
 
-  GLFWwindow* window_;
+  GLFWwindow* window_ = nullptr;
+  bool transport_view_ = false;
+  std::vector<bool> duplicate_mesh_;
 
   // Mouse interaction:
   bool button_left_;

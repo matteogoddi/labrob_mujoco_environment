@@ -79,7 +79,13 @@ WalkingManager::WalkingManager() :
 
 bool
 WalkingManager::init(const labrob::RobotState& initial_robot_state,
-                     std::map<std::string, double> &armatures) {
+                     std::map<std::string, double>& armatures) {
+    return init(initial_robot_state, armatures, false, true);
+}
+
+bool WalkingManager::init(const labrob::RobotState& initial_robot_state,
+                          std::map<std::string, double>& armatures, bool prioritize_transport_balance,
+                          bool record_diagnostics) {
     cov_x = Eigen::Matrix3d::Identity();
     cov_y = Eigen::Matrix3d::Identity();
     cov_z = Eigen::Matrix3d::Identity();
@@ -96,7 +102,7 @@ WalkingManager::init(const labrob::RobotState& initial_robot_state,
 
     // Pre-allocation of arrays (maximum size is 50000)
 
-    int64_t max_steps = 50000;
+    const int64_t max_steps = record_diagnostics ? 50000 : 0;
 
     interaction_gait_log_.clear();
     interaction_gait_log_.reserve(max_steps);
@@ -444,6 +450,12 @@ WalkingManager::init(const labrob::RobotState& initial_robot_state,
     );
 
     auto params = WholeBodyControllerParams::getDefaultParams();
+    if (prioritize_transport_balance) {
+        // Use the same CoM tracking priority on both ends of a shared payload,
+        // including the leader using ordinary posture control of its arms.
+        params.weight_com *= params.measured_wrist_com_weight_scale;
+        params.measured_wrist_com_weight_scale = 1.0;
+    }
     params.Kp_torso_motion << torso_spring_roll_kp, torso_spring_pitch_kp, torso_spring_yaw_kp;
     params.Kd_torso_motion << torso_spring_roll_kd, torso_spring_pitch_kd, torso_spring_yaw_kd;
     params.weight_torso = torso_spring_weight;
@@ -1012,7 +1024,11 @@ WalkingManager::update(
     labrob::JointCommand& joint_command,
     Eigen::VectorXd actual_output
 ) {
+    update(sim_robot_state, joint_command, std::move(actual_output), true);
+}
 
+void WalkingManager::update(const labrob::RobotState& sim_robot_state, labrob::JointCommand& joint_command,
+                            Eigen::VectorXd actual_output, bool record_diagnostics) {
     auto start_update = std::chrono::high_resolution_clock::now();
 
     // Update walking state:
@@ -1256,23 +1272,13 @@ WalkingManager::update(
     
     //start measuring time
     auto start_ekf = std::chrono::high_resolution_clock::now();
-    #pragma omp parallel sections num_threads(2)
-    {
-        #pragma omp section
-        {
-            if(t_msec_ >= startTimeEKF && isEKFactive) {
-                fb_robot_state = updateEKF(actual_output);
-            }
-            else{
-                //TODO: don't know what to do if not using the EKF
-                fb_robot_state = sim_robot_state;
-            }
-
-        }
-        #pragma omp section
-        {
-        }
-    } // end of parallel sections
+    if(t_msec_ >= startTimeEKF && isEKFactive) {
+        fb_robot_state = updateEKF(actual_output);
+    }
+    else{
+        //TODO: don't know what to do if not using the EKF
+        fb_robot_state = sim_robot_state;
+    }
     auto end_ekf = std::chrono::high_resolution_clock::now();
 
     ////////////////////
@@ -1357,7 +1363,7 @@ WalkingManager::update(
         }
     }
 
-    ef_zmp_position_log_.push_back(zmp_3d_fb.transpose());
+    if (record_diagnostics) ef_zmp_position_log_.push_back(zmp_3d_fb.transpose());
 
     // zmp_3d_fb.z() = p_CoM_fb.z() - (a_CoM_drift_fb.z() + 9.81) / eta2;
     // zmp_3d_fb.x() = p_CoM_fb.x() - a_CoM_drift_fb.x() / eta2;
@@ -1436,25 +1442,27 @@ WalkingManager::update(
                 actual_right_foot,
                 walking_data_);
 
-        labrob::SE3 planned_left_foot = actual_left_foot;
-        labrob::SE3 planned_right_foot = actual_right_foot;
-        if (!walking_data_.footstep_plan.empty()) {
-            const auto& planned_feet =
-                walking_data_.footstep_plan.front().getFeetPlacement();
-            planned_left_foot = planned_feet.getLeftFootConfiguration();
-            planned_right_foot = planned_feet.getRightFootConfiguration();
+        if (record_diagnostics) {
+            labrob::SE3 planned_left_foot = actual_left_foot;
+            labrob::SE3 planned_right_foot = actual_right_foot;
+            if (!walking_data_.footstep_plan.empty()) {
+                const auto& planned_feet =
+                    walking_data_.footstep_plan.front().getFeetPlacement();
+                planned_left_foot = planned_feet.getLeftFootConfiguration();
+                planned_right_foot = planned_feet.getRightFootConfiguration();
+            }
+            interaction_gait_log_.push_back(
+                InteractionGaitLogSample{
+                    t_msec_,
+                    static_cast<int>(walking_data_.getWalkingState()),
+                    gait_adjustment_result,
+                    actual_left_foot,
+                    actual_right_foot,
+                    planned_left_foot,
+                    planned_right_foot,
+                    sim_robot_state.position,
+                    p_CoM_sim});
         }
-        interaction_gait_log_.push_back(
-            InteractionGaitLogSample{
-                t_msec_,
-                static_cast<int>(walking_data_.getWalkingState()),
-                gait_adjustment_result,
-                actual_left_foot,
-                actual_right_foot,
-                planned_left_foot,
-                planned_right_foot,
-                sim_robot_state.position,
-                p_CoM_sim});
         constexpr int64_t interaction_diagnostic_period_msec = 250;
         const bool interaction_diagnostic_period_elapsed =
             last_interaction_gait_diagnostic_time_msec_ < 0 ||
@@ -1597,16 +1605,7 @@ WalkingManager::update(
     /////////////////////////////////////
 
     auto start_mpc = std::chrono::system_clock::now();
-    #pragma omp parallel sections num_threads(2)
-    {
-        #pragma omp section
-        {
-            ismpc_ptr_->solve(t_msec_, walking_data_, kf_LipState);
-        }
-        #pragma omp section
-        {
-        }
-    } 
+    ismpc_ptr_->solve(t_msec_, walking_data_, kf_LipState);
     auto end_mpc = std::chrono::system_clock::now();
 
     LIPState lip_state;
@@ -1754,14 +1753,15 @@ WalkingManager::update(
         desired_gait_configuration.qjntddot(waist_pitch_joint_idx_) = 0.0;
     }
 
-    torso_tracking_time_log_.push_back(0.001 * static_cast<double>(t_msec_));
-    torso_compliance_rpy_offset_log_.push_back(torso_compliance_rpy_offset_);
-    torso_nominal_desired_rpy_log_.push_back(rotationToRpy(nominal_desired_torso_rotation));
-    torso_desired_rpy_log_.push_back(rotationToRpy(desired_gait_configuration.torso.pos));
-    torso_current_rpy_log_.push_back(rotationToRpy(current_gait_configuration.torso.pos));
-    torso_tracking_error_log_.push_back(
-        err_rotation(desired_gait_configuration.torso.pos, current_gait_configuration.torso.pos));
-
+    if (record_diagnostics) {
+        torso_tracking_time_log_.push_back(0.001 * static_cast<double>(t_msec_));
+        torso_compliance_rpy_offset_log_.push_back(torso_compliance_rpy_offset_);
+        torso_nominal_desired_rpy_log_.push_back(rotationToRpy(nominal_desired_torso_rotation));
+        torso_desired_rpy_log_.push_back(rotationToRpy(desired_gait_configuration.torso.pos));
+        torso_current_rpy_log_.push_back(rotationToRpy(current_gait_configuration.torso.pos));
+        torso_tracking_error_log_.push_back(
+            err_rotation(desired_gait_configuration.torso.pos, current_gait_configuration.torso.pos));
+    }
     /////////////////////////////////////
     // 
     // START WHOLE BODY CONTROLLER
@@ -1769,78 +1769,70 @@ WalkingManager::update(
     /////////////////////////////////////
 
     auto start_wbc = std::chrono::system_clock::now();
-    #pragma omp parallel sections num_threads(2)
-    {
-        #pragma omp section
-        {
-            if (t_msec_ >= startTimeTotalBodyCL && isTotalBodyLoopClosed){
-                joint_command = whole_body_controller_ptr_->compute_inverse_dynamics(
-                    robot_model,
-                    fb_robot_state,
-                    fb_robot_state,
-                    fb_robot_data,
-                    fb_robot_data,
-                    current_gait_configuration,
-                    desired_gait_configuration,
-                    left_interaction_wrench_,
-                    right_interaction_wrench_
-                );
-            }else if (t_msec_ >= startTimeCoMCL && isCoMLoopClosed && !isTotalBodyLoopClosed){
-                joint_command = whole_body_controller_ptr_->compute_inverse_dynamics(
-                    robot_model,
-                    sim_robot_state,
-                    fb_robot_state,
-                    sim_robot_data,
-                    fb_robot_data,
-                    current_gait_configuration,
-                    desired_gait_configuration,
-                    left_interaction_wrench_,
-                    right_interaction_wrench_
-                );
-            } else {
-                // Use the MPC to compute the joint command:
-                joint_command = whole_body_controller_ptr_->compute_inverse_dynamics(
-                    robot_model,
-                    sim_robot_state,
-                    sim_robot_state,
-                    sim_robot_data,
-                    sim_robot_data,
-                    current_gait_configuration,
-                    desired_gait_configuration,
-                    left_interaction_wrench_,
-                    right_interaction_wrench_
-                );
-            }
-        }
-        #pragma omp section
-        {
-        }
-    } // end of parallel sections
+    if (t_msec_ >= startTimeTotalBodyCL && isTotalBodyLoopClosed){
+        joint_command = whole_body_controller_ptr_->compute_inverse_dynamics(
+            robot_model,
+            fb_robot_state,
+            fb_robot_state,
+            fb_robot_data,
+            fb_robot_data,
+            current_gait_configuration,
+            desired_gait_configuration,
+            left_interaction_wrench_,
+            right_interaction_wrench_
+        );
+    }else if (t_msec_ >= startTimeCoMCL && isCoMLoopClosed && !isTotalBodyLoopClosed){
+        joint_command = whole_body_controller_ptr_->compute_inverse_dynamics(
+            robot_model,
+            sim_robot_state,
+            fb_robot_state,
+            sim_robot_data,
+            fb_robot_data,
+            current_gait_configuration,
+            desired_gait_configuration,
+            left_interaction_wrench_,
+            right_interaction_wrench_
+        );
+    } else {
+        // Use the MPC to compute the joint command:
+        joint_command = whole_body_controller_ptr_->compute_inverse_dynamics(
+            robot_model,
+            sim_robot_state,
+            sim_robot_state,
+            sim_robot_data,
+            sim_robot_data,
+            current_gait_configuration,
+            desired_gait_configuration,
+            left_interaction_wrench_,
+            right_interaction_wrench_
+        );
+    }
     auto end_wbc = std::chrono::system_clock::now();
 
-    left_hand_compliance_acc_ref_log_.push_back(
-        whole_body_controller_ptr_->getLeftHandComplianceAccelerationReference());
-    right_hand_compliance_acc_ref_log_.push_back(
-        whole_body_controller_ptr_->getRightHandComplianceAccelerationReference());
-    left_hand_compliance_acc_achieved_log_.push_back(
-        whole_body_controller_ptr_->getLeftHandComplianceAccelerationAchieved());
-    right_hand_compliance_acc_achieved_log_.push_back(
-        whole_body_controller_ptr_->getRightHandComplianceAccelerationAchieved());
-    left_hand_compliance_position_ref_log_.push_back(
-        whole_body_controller_ptr_->getLeftHandCompliancePositionReference());
-    right_hand_compliance_position_ref_log_.push_back(
-        whole_body_controller_ptr_->getRightHandCompliancePositionReference());
-    left_hand_compliance_position_achieved_log_.push_back(
-        whole_body_controller_ptr_->getLeftHandCompliancePositionAchieved());
-    right_hand_compliance_position_achieved_log_.push_back(
-        whole_body_controller_ptr_->getRightHandCompliancePositionAchieved());
-    wbc_solver_status_log_.push_back(
-        whole_body_controller_ptr_->getSolverStatus());
-    wbc_equality_residual_log_.push_back(
-        whole_body_controller_ptr_->getEqualityResidualInfinityNorm());
-    wbc_inequality_violation_log_.push_back(
-        whole_body_controller_ptr_->getInequalityViolationInfinityNorm());
-
+    if (record_diagnostics) {
+        left_hand_compliance_acc_ref_log_.push_back(
+            whole_body_controller_ptr_->getLeftHandComplianceAccelerationReference());
+        right_hand_compliance_acc_ref_log_.push_back(
+            whole_body_controller_ptr_->getRightHandComplianceAccelerationReference());
+        left_hand_compliance_acc_achieved_log_.push_back(
+            whole_body_controller_ptr_->getLeftHandComplianceAccelerationAchieved());
+        right_hand_compliance_acc_achieved_log_.push_back(
+            whole_body_controller_ptr_->getRightHandComplianceAccelerationAchieved());
+        left_hand_compliance_position_ref_log_.push_back(
+            whole_body_controller_ptr_->getLeftHandCompliancePositionReference());
+        right_hand_compliance_position_ref_log_.push_back(
+            whole_body_controller_ptr_->getRightHandCompliancePositionReference());
+        left_hand_compliance_position_achieved_log_.push_back(
+            whole_body_controller_ptr_->getLeftHandCompliancePositionAchieved());
+        right_hand_compliance_position_achieved_log_.push_back(
+            whole_body_controller_ptr_->getRightHandCompliancePositionAchieved());
+        wbc_solver_status_log_.push_back(
+            whole_body_controller_ptr_->getSolverStatus());
+        wbc_equality_residual_log_.push_back(
+            whole_body_controller_ptr_->getEqualityResidualInfinityNorm());
+        wbc_inequality_violation_log_.push_back(
+            whole_body_controller_ptr_->getInequalityViolationInfinityNorm());
+    }
     // Get measured joint torques from the joint command
     Eigen::VectorXd measured_torques(robot_model.nv - 6);  // Exclude floating base
     int idx = 0;
@@ -1872,7 +1864,7 @@ WalkingManager::update(
     //       milliseconds.
     t_msec_ += controller_timestep_msec_;
     prev_angular_momentum_ = angular_momentum;
-
+    if (!record_diagnostics) return;
 
     sim_com_position_log_.push_back(p_CoM_sim.transpose());
     fb_com_position_log_.push_back(p_CoM_fb.transpose());

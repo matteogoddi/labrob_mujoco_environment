@@ -1,5 +1,7 @@
 # 双 G1 平地转弯搬运
 
+本文记录 18 s 单弯对照实验。较长的 S 路线和双机 RViz 观测见[实时运行说明](dual_g1_s_transport.md)。
+
 在版本 2 的控制器上复现图中 Yaw 工况。初始侧视图左侧的蓝色 G1 是 follower，面朝世界 +X 前进。右侧的橙色 G1 是 leader，面朝 follower，后退带动物体向同一方向移动。两台机器人都转向；每台的落脚点考虑其相对箱体中心的距离。leader 使用原有步行管理器和 WBC，follower 的 CRG 可切换。两机各自维护控制状态，同一物理时刻计算关节力矩后推进共享的 MuJoCo 世界。
 
 ## 运行
@@ -12,10 +14,10 @@ cmake --build build --target dual_transport validate_transport_grasp -j4
 ctest --test-dir build -R validate_transport_grasp --output-on-failure
 
 # 单次仿真，有图形桌面时可打开窗口
-./build/dual_transport --viewer --crg on --output /tmp/g1-yaw-view.csv
+./build/dual_transport --course arc --viewer --crg on --output /tmp/g1-yaw-view.csv
 
 # 同一场景、起始状态、步态和转向命令，分别关闭和开启 follower 的 CRG
-python3 scripts/compare_dual_transport.py --output build/dual-yaw-verified
+python3 scripts/compare_dual_transport.py --course arc --output build/dual-yaw-verified
 ```
 
 配对脚本需要 NumPy 和 Matplotlib。结果目录含逐控制拍的 on/off CSV、两组位姿回放数据、运行日志、指标 JSON 和对比图。相同输出路径会更新上次结果。返回值 0 表示这次试验达到脚本中定义的改善与运输验收条件，1 表示证据尚不满足。单次仿真省略 `--viewer` 即可无窗口运行。此可执行文件只提供仿真入口。
@@ -42,7 +44,7 @@ CRG 使用逐个接触点合成并换算到各自腕点的箱体反作用力/力
 
 ```bash
 python3 scripts/generate_dual_g1_transport.py build/g1_mj_description/dual_g1_048.xml --payload-mass 0.48
-python3 scripts/compare_dual_transport.py --scene build/g1_mj_description/dual_g1_048.xml --output build/dual-yaw-048
+python3 scripts/compare_dual_transport.py --course arc --scene build/g1_mj_description/dual_g1_048.xml --output build/dual-yaw-048
 ```
 
 ## 这次实验观察到了什么

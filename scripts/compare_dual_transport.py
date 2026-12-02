@@ -26,7 +26,19 @@ def rms(values):
     return float(np.sqrt(np.mean(values ** 2)))
 
 
-def measure(data, duration, exit_code, enabled):
+def course_centerline(data):
+    # Average one left/right gait cycle about each timestamp to expose the
+    # route of the box through alternating support sway. The raw path is kept.
+    t = data["time"]
+    lo = np.searchsorted(t, t - 2.1)
+    hi = np.searchsorted(t, t + 2.1, side="right")
+    def average(values):
+        prefix = np.r_[0., np.cumsum(values)]
+        return (prefix[hi] - prefix[lo]) / (hi - lo)
+    return average(data["box_x"]), average(data["box_y"]), average(np.unwrap(data["box_yaw"]))
+
+
+def measure(data, duration, exit_code, enabled, course="arc"):
     t = data["time"]
     metrics = {"exit_code": exit_code, "end_s": float(t[-1])}
     failures = []
@@ -101,9 +113,24 @@ def measure(data, duration, exit_code, enabled):
     for role, hand in (("follower", "f"), ("leader", "l")):
         metrics[role + "_mean_vertical_load_n"] = float(-np.mean(
             data[hand + "l_fz"][carry] + data[hand + "r_fz"][carry]))
+    if course == "s":
+        _, y, heading = course_centerline(data)
+        t0, t1 = np.flatnonzero(walk)[[0,-1]]
+        heading = np.rad2deg(heading[t0:t1+1])
+        y = y[t0:t1+1]
+        # Measure actual changes in each direction without relying on the
+        # sign of the final yaw (an S can end on its original heading).
+        for key, series in (("yaw", heading), ("lateral", y)):
+            metrics[key + "_rise"] = float(np.max(series - np.minimum.accumulate(series)))
+            metrics[key + "_fall"] = float(np.max(np.maximum.accumulate(series) - series))
+        if not (np.any(data["turn_cmd"] < 0) and np.any(data["turn_cmd"] > 0)
+                and min(metrics["yaw_rise"], metrics["yaw_fall"]) >= 5
+                and min(metrics["lateral_rise"], metrics["lateral_fall"]) >= .01):
+            failures.append("S course needs both measured headings and lateral travel in opposite directions")
+    elif metrics["box_turn_deg"] < 2:
+        failures.append("insufficient positive box yaw")
     for test, reason in [
         (metrics["box_forward_m"] >= .03, "insufficient forward transport"),
-        (metrics["box_turn_deg"] >= 2., "insufficient positive box yaw"),
         (metrics["min_foot_advance_m"] > .01, "feet did not all advance"),
         (min(swing_counts.values()) > 0, "missing measured swing on one or more feet"),
         (metrics["final_stand_s"] >= 1., "trial ended before terminal hold"),
@@ -120,7 +147,7 @@ def measure(data, duration, exit_code, enabled):
     return metrics, failures
 
 
-def draw(trials, output):
+def draw(trials, output, course="arc"):
     fig, axes = plt.subplots(2, 3, figsize=(13.5, 7))
     path, waist, moment, cargo, heading, grip = axes.ravel()
     for mode, data in trials.items():
@@ -131,7 +158,11 @@ def draw(trials, output):
         center = [np.mean([data[h + "_foot_" + axis] for h in HANDS], axis=0)
                   for axis in ("x", "y")]
         line, = path.plot(center[0] * 100, center[1] * 100, label=label)
-        cargo.plot(data["box_x"] * 100, data["box_y"] * 100, linewidth=.9)
+        cargo.plot(data["box_x"] * 100, data["box_y"] * 100, linewidth=.9,
+                   color=line.get_color(), alpha=.25 if course == "s" else 1.)
+        if course == "s":
+            x, y, _ = course_centerline(data)
+            cargo.plot(x * 100, y * 100, color=line.get_color(), linewidth=2)
         heading.plot(t, np.rad2deg(np.unwrap(data["box_yaw"])))
         path.plot(center[0][-1] * 100, center[1][-1] * 100, "o", ms=4, color=line.get_color())
         moment.plot(t, opposing_moment(data), label=label, linewidth=.9)
@@ -159,7 +190,7 @@ def draw(trials, output):
     plt.close(fig)
 
 
-def summarize(output, duration, exit_codes):
+def summarize(output, duration, exit_codes, course="arc"):
     trials, summary, failures = {}, {}, {}
     for mode, code in exit_codes.items():
         csv = output / (mode + ".csv")
@@ -171,9 +202,9 @@ def summarize(output, duration, exit_codes):
             summary[mode], failures[mode] = {"exit_code": code}, ["empty telemetry"]
             continue
         trials[mode] = data
-        summary[mode], failures[mode] = measure(data, duration, code, mode == "on")
+        summary[mode], failures[mode] = measure(data, duration, code, mode == "on", course)
     if trials:
-        draw(trials, output / "comparison.png")
+        draw(trials, output / "comparison.png", course)
     reduction = None
     if not any(failures.values()):
         baseline = summary["off"]["opposing_yaw_rms_nm"]
@@ -189,10 +220,11 @@ def summarize(output, duration, exit_codes):
                     failures["on"].append("unmatched preactivation " + key)
         if summary["on"]["box_forward_m"] < .8 * summary["off"]["box_forward_m"]:
             failures["on"].append("less than 80% of baseline forward progress")
-        if summary["on"]["box_turn_deg"] < .8 * summary["off"]["box_turn_deg"]:
-            failures["on"].append("less than 80% of baseline yaw")
+        for metric in (("yaw_rise", "yaw_fall") if course == "s" else ("box_turn_deg",)):
+            if summary["on"][metric] < .8 * summary["off"][metric]:
+                failures["on"].append("less than 80% of baseline " + metric)
     supported = not any(failures.values()) and reduction is not None and reduction >= 5 and summary["on"]["follower_crg_peak_deg"] > .01
-    report = dict(trials=summary, unmet=failures, opposing_rms_reduction_percent=reduction,
+    report = dict(course=course, trials=summary, unmet=failures, opposing_rms_reduction_percent=reduction,
                   observed_benefit=bool(supported))
     message = json.dumps(report, indent=2, allow_nan=False)
     (output / "summary.json").write_text(message + "\n")
@@ -205,13 +237,16 @@ def main():
     parser.add_argument("--binary", type=Path, default=ROOT / "build/dual_transport")
     parser.add_argument("--scene", type=Path, help="Override the shared MuJoCo scene for both trials")
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--duration", type=float, default=18)
+    parser.add_argument("--course", choices=("s", "arc"), default="s")
+    parser.add_argument("--duration", type=float)
     args = parser.parse_args()
+    duration = args.duration if args.duration is not None else (55.0 if args.course == "s" else 18.0)
     args.output.mkdir(parents=True, exist_ok=True)
     exit_codes = {}
     for mode in ("off", "on"):
         csv = (args.output / (mode + ".csv")).resolve()
-        cmd = [str(args.binary.resolve()), "--crg", mode, "--duration", str(args.duration), "--output", str(csv)]
+        cmd = [str(args.binary.resolve()), "--course", args.course, "--crg", mode,
+               "--duration", str(duration), "--output", str(csv)]
         if args.scene:
             cmd.extend(["--scene", str(args.scene.resolve())])
         cmd.extend(["--poses", str((args.output / (mode + "_poses.csv")).resolve())])
@@ -221,7 +256,7 @@ def main():
             result = subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=args.output,
                                     env=dict(os.environ, OPENBLAS_NUM_THREADS="1", OMP_THREAD_LIMIT="1"))
         exit_codes[mode] = result.returncode
-    return summarize(args.output, args.duration, exit_codes)
+    return summarize(args.output, duration, exit_codes, args.course)
 
 
 if __name__ == "__main__":

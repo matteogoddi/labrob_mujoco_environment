@@ -1,6 +1,7 @@
 #include "TransportController.hpp"
+#include "LiveTelemetry.hpp"
 #include <TransportGrasp.hpp>
-#include "../MujocoUI.hpp"
+#include "TransportViewer.hpp"
 
 #include <Eigen/Geometry>
 #include <algorithm>
@@ -23,19 +24,20 @@ using VecMap = Eigen::Map<const Vec3>;
 using RotMap = Eigen::Map<const Eigen::Matrix<double, 3, 3, Eigen::RowMajor>>;
 constexpr double control_period = 0.002;
 constexpr double walk_start = 2.2;
-constexpr double walk_end = 14.0;
-constexpr double follower_delay = 0.65; // s, same in both comparison trials
+constexpr double arc_walk_end = 14.0;
+constexpr double s_walk_end = 49.3;
+constexpr double follower_delay = 0.65; // s, legacy arc only, same in both comparison trials
 constexpr double transport_speed = 0.028; // m/s at the midpoint
 constexpr double turn_rate = 0.024; // rad/s
 constexpr std::array<const char*, 4> hands = {"fl", "fr", "ll", "lr"};
 
 constexpr char usage[] =
-    "Usage: dual_transport --output CSV [--scene PATH] [--crg on|off] [--duration SEC] [--poses CSV] [--viewer]";
+    "Usage: dual_transport --output CSV [--scene PATH] [--crg on|off] [--course s|arc] [--duration SEC] [--poses CSV] [--telemetry-socket PATH] [--viewer] [--render-hz HZ]";
 
 struct Options {
-    std::string scene = DUAL_TRANSPORT_SCENE, output, poses;
-    bool crg = true, viewer = false;
-    double duration = 18.0;
+    std::string scene = DUAL_TRANSPORT_SCENE, output, poses, telemetry_socket;
+    bool crg = true, viewer = false, s_course = true;
+    double duration = 0.0, render_hz = 100.0;
 };
 
 Options options(int argc, char** argv) {
@@ -49,10 +51,17 @@ Options options(int argc, char** argv) {
         if (++i == argc) throw std::invalid_argument("Missing value for " + key);
         const std::string value = argv[i];
         if (key == "--crg" && (value == "on" || value == "off")) out.crg = value == "on";
+        else if (key == "--course" && (value == "s" || value == "arc")) out.s_course = value == "s";
         else if (key == "--scene") out.scene = value;
         else if (key == "--output") out.output = value;
         else if (key == "--poses") out.poses = value;
-        else if (key == "--duration") {
+        else if (key == "--telemetry-socket") out.telemetry_socket = value;
+        else if (key == "--render-hz") {
+            size_t end = 0;
+            out.render_hz = std::stod(value, &end);
+            if (end != value.size() || !std::isfinite(out.render_hz) || out.render_hz < 1 || out.render_hz > 500)
+                throw std::invalid_argument("Render rate must be between 1 and 500 Hz");
+        } else if (key == "--duration") {
             size_t end = 0;
             out.duration = std::stod(value, &end);
             if (end != value.size() || !std::isfinite(out.duration) || out.duration <= 0
@@ -60,6 +69,7 @@ Options options(int argc, char** argv) {
                 throw std::invalid_argument("Duration is outside the supported positive range");
         } else throw std::invalid_argument("Invalid argument " + key + " " + value);
     }
+    if (out.duration == 0) out.duration = out.s_course ? 55.0 : 18.0;
     if (out.scene.empty() || out.output.empty())
         throw std::invalid_argument(usage);
     if (!out.poses.empty() && out.poses == out.output)
@@ -241,33 +251,17 @@ bool boxOnFloor(const mjModel* m, const mjData* d, int box, int floor) {
     return false;
 }
 
-int run(const Options& o) {
-    char error[1024] = {};
-    std::unique_ptr<mjModel, decltype(&mj_deleteModel)> model(
-        mj_loadXML(o.scene.c_str(), nullptr, error, sizeof(error)), mj_deleteModel);
-    if (!model) throw std::runtime_error(error);
-    const auto m = model.get();
-    std::unique_ptr<mjData, decltype(&mj_deleteData)> data(mj_makeData(m), mj_deleteData);
-    const auto d = data.get();
-    const int substeps = std::lround(control_period / m->opt.timestep);
-    if (substeps < 1 || std::abs(substeps * m->opt.timestep - control_period) > 1e-10)
-        throw std::runtime_error("Physics timestep must divide 0.002 s");
-    const int floor = requireId(m, mjOBJ_GEOM, "floor");
-    const int box = requireId(m, mjOBJ_BODY, "carry_box");
-    if (m->neq != 0 || m->body_jntadr[box] < 0 || m->jnt_type[m->body_jntadr[box]] != mjJNT_FREE)
-        throw std::runtime_error("Transport requires a free payload and no equality constraints");
-    mj_resetDataKeyframe(m, d, requireId(m, mjOBJ_KEY, "pregrasp"));
-    transport::Grasp grasp(m);
-    grasp.command(d);
-    mj_forward(m, d);
+int simulate(const Options& o, mjModel* m, mjData* d, int substeps, int floor, int box,
+             transport::Grasp& grasp, transport::TransportViewer* viewer) {
     Robot follower(m, d, "r1_"), leader(m, d, "r2_");
     const Vec3 box_start = VecMap(d->xipos + 3 * box);
     // Each planner steers the same load midpoint. Its body-local offset gives
     // the base a lateral displacement when the desired formation rotates.
     const double follower_offset = (follower.local_from_world * (box_start - follower.origin)).x();
     const double leader_offset = (leader.local_from_world * (box_start - leader.origin)).x();
-    transport::TransportController fctrl(follower.state(m, d, floor), follower.armatures, true, follower_offset);
-    transport::TransportController lctrl(leader.state(m, d, floor), leader.armatures, false, leader_offset);
+    transport::TransportController fctrl(follower.state(m, d, floor), follower.armatures, true, follower_offset, o.s_course);
+    transport::TransportController lctrl(leader.state(m, d, floor), leader.armatures, false, leader_offset, o.s_course);
+    transport::LiveTelemetry telemetry(o.telemetry_socket, m);
     std::ofstream out(o.output);
     if (!out) throw std::runtime_error("Cannot write CSV " + o.output);
     out.exceptions(std::ios::failbit | std::ios::badbit);
@@ -282,13 +276,6 @@ int run(const Options& o) {
         poses << '\n';
     }
     int follower_failures = 0, leader_failures = 0;
-    labrob::MujocoUI* viewer = nullptr;
-    if (o.viewer) {
-        if (!glfwInit()) throw std::runtime_error("Cannot initialize GLFW display");
-        viewer = labrob::MujocoUI::getInstance(m, d);
-        viewer->setRobotOpacity(1.0);
-        viewer->setCameraView(d->xipos + 3 * box, 2.75, 100, -17);
-    }
     const Eigen::VectorXd sensor = Eigen::VectorXd::Zero(76);
     const int ticks = static_cast<int>(std::ceil(o.duration / control_period));
     for (int k = 0; k <= ticks; ++k) {
@@ -306,10 +293,18 @@ int run(const Options& o) {
         const double elapsed = k * control_period;
         // A finite maneuver lets the gait planner finish its current swing
         // and enter guarded double support. Keep the four grips closed.
+        const double walk_end = o.s_course ? s_walk_end : arc_walk_end;
         const bool walking = elapsed >= walk_start && elapsed < walk_end;
-        const double speed = walking ? transport_speed : 0;
-        const double steering = walking ? turn_rate : 0;
-        const double follower_steer = walking && elapsed >= walk_start + follower_delay ? turn_rate : 0;
+        // Reduce both yaw rate and step length over the last five steps.
+        const double taper = o.s_course && walking ? std::clamp((walk_end - elapsed) / 10.0, 0.02, 1.0) : 1.0;
+        const double speed = walking ? (o.s_course ? 0.035 * taper : transport_speed) : 0.0;
+        const auto yawRate = [&](double time) {
+            if (!walking || time < walk_start) return 0.0;
+            if (!o.s_course) return turn_rate;
+            return (time < 12.0 || time >= 36.0 ? 0.027 : -0.027) * taper;
+        };
+        const double steering = yawRate(elapsed);
+        const double follower_steer = yawRate(elapsed - (o.s_course ? 0.0 : follower_delay));
         const bool crg_active = o.crg && k * control_period >= walk_start;
         labrob::JointCommand ft, lt;
         fctrl.update(fs, sensor, follower.wrenchLocal(h[0]), follower.wrenchLocal(h[1]),
@@ -317,9 +312,14 @@ int run(const Options& o) {
         lctrl.update(ls, sensor, leader.wrenchLocal(h[2]), leader.wrenchLocal(h[3]),
                      Vec3(-speed, 0, steering), false, lt);
 
+        if (telemetry.due(k))
+            telemetry.publish(d, fctrl.walkingData(), lctrl.walkingData(), h, fctrl.torsoYawReference(), crg_active);
+
         follower_failures = fctrl.solverStatus() == 0 ? 0 : follower_failures + 1;
         leader_failures = lctrl.solverStatus() == 0 ? 0 : leader_failures + 1;
-        if (poses.is_open() && (k % 20 == 0 || k == ticks)) {
+        // The S replay retains 125 measured poses/s for smooth 60 Hz playback.
+        // Keep the original arc recording cadence for existing analyses.
+        if (poses.is_open() && (k % (o.s_course ? 4 : 20) == 0 || k == ticks)) {
             poses << t;
             for (int j = 0; j < m->nq; ++j) poses << ',' << d->qpos[j];
             poses << '\n';
@@ -362,10 +362,7 @@ int run(const Options& o) {
             std::cerr << "Transport lost at " << t << " s, inspect the final CSV row.\n";
             return 2;
         }
-        if (viewer && k % 16 == 0) {
-            viewer->render();
-            if (viewer->windowShouldClose()) return 3;
-        }
+        if (viewer && !viewer->publish(d)) return 3;
         if (k == ticks) break;
         follower.apply(d, ft);
         leader.apply(d, lt);
@@ -373,6 +370,30 @@ int run(const Options& o) {
         for (int j = 0; j < substeps; ++j) mj_step(m, d);
     }
     return 0;
+}
+int run(const Options& o) {
+    char error[1024] = {};
+    std::unique_ptr<mjModel, decltype(&mj_deleteModel)> model(
+        mj_loadXML(o.scene.c_str(), nullptr, error, sizeof(error)), mj_deleteModel);
+    if (!model) throw std::runtime_error(error);
+    const auto m = model.get();
+    std::unique_ptr<mjData, decltype(&mj_deleteData)> data(mj_makeData(m), mj_deleteData);
+    const auto d = data.get();
+    const int substeps = std::lround(control_period / m->opt.timestep);
+    if (substeps < 1 || std::abs(substeps * m->opt.timestep - control_period) > 1e-10)
+        throw std::runtime_error("Physics timestep must divide 0.002 s");
+    const int floor = requireId(m, mjOBJ_GEOM, "floor");
+    const int box = requireId(m, mjOBJ_BODY, "carry_box");
+    if (m->neq != 0 || m->body_jntadr[box] < 0 || m->jnt_type[m->body_jntadr[box]] != mjJNT_FREE)
+        throw std::runtime_error("Transport requires a free payload and no equality constraints");
+    mj_resetDataKeyframe(m, d, requireId(m, mjOBJ_KEY, "pregrasp"));
+    transport::Grasp grasp(m);
+    grasp.command(d);
+    mj_forward(m, d);
+    std::unique_ptr<transport::TransportViewer> viewer;
+    if (o.viewer) viewer = std::make_unique<transport::TransportViewer>(m, d, box, o.render_hz);
+    auto advance = [&] { return simulate(o, m, d, substeps, floor, box, grasp, viewer.get()); };
+    return viewer ? viewer->run(advance) : advance();
 }
 } // namespace
 

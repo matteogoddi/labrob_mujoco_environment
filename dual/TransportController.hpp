@@ -7,6 +7,8 @@
 #include <hrp4_locomotion/JointCommand.hpp>
 #include <hrp4_locomotion/RobotState.hpp>
 
+namespace labrob { class WalkingData; }
+
 namespace transport {
 
 using Wrench = Eigen::Matrix<double, 6, 1>;
@@ -17,7 +19,7 @@ class TransportController {
  public:
   TransportController(const labrob::RobotState& initial,
                       std::map<std::string, double> armatures, bool follower,
-                      double payload_forward_offset_m = 0.52);
+                      double payload_forward_offset_m = 0.52, bool s_course = false);
   ~TransportController();
 
   // Call once every 2 ms. The command is longitudinal speed (m/s), zero
@@ -27,6 +29,7 @@ class TransportController {
               const Eigen::Vector3d& gait_command, bool enable_compliance,
               labrob::JointCommand& torque);
   int solverStatus() const;
+  const labrob::WalkingData& walkingData() const;
   double torsoYawReference() const;
 
  private:
