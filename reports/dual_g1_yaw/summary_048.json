@@ -1,0 +1,82 @@
+{
+  "trials": {
+    "off": {
+      "exit_code": 0,
+      "end_s": 18.0,
+      "turn_start_s": 2.2,
+      "opposing_yaw_rms_nm": 0.7664476297667328,
+      "opposing_yaw_peak_nm": 2.9857625940000005,
+      "half_difference_rms_nm": 0.7675966081460813,
+      "box_forward_m": 0.102002122300753,
+      "box_lateral_m": 0.024670351534446078,
+      "box_turn_deg": 5.457265059603118,
+      "follower_waist_range_deg": 2.9277305420516737,
+      "follower_crg_peak_deg": 0.0,
+      "four_hand_pinch_fraction": 1.0,
+      "max_handle_drift_m": 0.007447299617,
+      "min_foot_advance_m": 0.06544769913414594,
+      "measured_swings_by_foot": {
+        "fl": 2,
+        "fr": 3,
+        "ll": 3,
+        "lr": 2
+      },
+      "feet_center_lateral_m": 0.010192089248726159,
+      "follower_heading_change_deg": 6.354577791791534,
+      "leader_heading_change_deg": 8.156194410773818,
+      "final_stand_s": 4.002000000000001,
+      "final_box_motion_m": 0.0009097089397113395,
+      "final_min_foot_load_n": 153.72252991031746,
+      "wbc_failed_samples": 0,
+      "box_floor_samples": 0,
+      "min_pelvis_up": 0.9795147161,
+      "weakest_jaw_normal_p05_n": 5.858785536,
+      "friction_utilization_p95": 0.9726167837,
+      "yaw_moment_balance_max_nm": 9.634000301076556e-10,
+      "follower_mean_vertical_load_n": 2.5069025861809298,
+      "leader_mean_vertical_load_n": 2.201854877936679
+    },
+    "on": {
+      "exit_code": 0,
+      "end_s": 18.0,
+      "turn_start_s": 2.2,
+      "opposing_yaw_rms_nm": 0.4606976090511905,
+      "opposing_yaw_peak_nm": 2.4427877650000003,
+      "half_difference_rms_nm": 0.4620301141736367,
+      "box_forward_m": 0.10271171522313399,
+      "box_lateral_m": 0.02164442243698577,
+      "box_turn_deg": 4.951437635255639,
+      "follower_waist_range_deg": 3.7211472434664157,
+      "follower_crg_peak_deg": 0.6646511955692409,
+      "four_hand_pinch_fraction": 1.0,
+      "max_handle_drift_m": 0.00618643551,
+      "min_foot_advance_m": 0.06551915679922538,
+      "measured_swings_by_foot": {
+        "fl": 2,
+        "fr": 3,
+        "ll": 3,
+        "lr": 2
+      },
+      "feet_center_lateral_m": 0.010573883389996014,
+      "follower_heading_change_deg": 6.232290943070888,
+      "leader_heading_change_deg": 8.143009940257933,
+      "final_stand_s": 4.002000000000001,
+      "final_box_motion_m": 0.0010883020309921166,
+      "final_min_foot_load_n": 155.4755288007936,
+      "wbc_failed_samples": 0,
+      "box_floor_samples": 0,
+      "min_pelvis_up": 0.9729203696,
+      "weakest_jaw_normal_p05_n": 8.3755947,
+      "friction_utilization_p95": 0.6603632685,
+      "yaw_moment_balance_max_nm": 9.399999563453054e-10,
+      "follower_mean_vertical_load_n": 2.500997317986917,
+      "leader_mean_vertical_load_n": 2.2077981186895075
+    }
+  },
+  "unmet": {
+    "off": [],
+    "on": []
+  },
+  "opposing_rms_reduction_percent": 39.89183459391698,
+  "observed_benefit": true
+}

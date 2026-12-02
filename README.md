@@ -1,3 +1,7 @@
+实际双腕反馈版 CRG 的控制接口、仿真命令及当前验证限制见 [说明](docs/measured_wrist_admittance.md)。
+
+双 G1 的左侧 follower 使用 CRG，右侧 leader 使用常规 WBC。构建 `dual_transport` 后，运行 `./scripts/dual_transport_rviz` 可并排打开 MuJoCo 和 RViz。RViz 显示每台机器未来 2 秒的 ZMP 与质心规划、足底接触实测 ZMP、足力和落脚位置，右侧可切换腕力与腰部 CRG 曲线。[S 弯运行与读图说明](docs/dual_g1_s_transport.md) · [原 18 秒单弯与摩擦夹持验证](docs/dual_g1_yaw_transport.md)
+
 ### PREREQUISITES 
 You need the following dependencies:
 - glfw3
@@ -160,4 +164,3 @@ The user manual can be found in (https://reliablerobotics.ai/wp-content/uploads/
       ```bash
       ./main --robot 'network_interface'
       ```
-

@@ -40,6 +40,8 @@ class ISMPC{
   const Eigen::VectorXd& getInputSequenceZ() const;
   
   double getOmega() const;
+  int solverStatus() const { return qp_solver_ptr_->get_status(); }
+  double periodSeconds() const { return 0.001 * mpc_timestep_msec_; }
 
  private:
   // NOTE: std::clamp available from C++17

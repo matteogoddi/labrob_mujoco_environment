@@ -1,0 +1,5 @@
+<library path="dual_transport_plots">
+  <class name="g1_dual_observer/TransportPlots" type="g1_dual_observer::TransportPlots" base_class_type="rviz_common::Panel">
+    <description>Four wrist contact forces, waist and CRG yaw, measured and planned ZMP, and the payload path.</description>
+  </class>
+</library>

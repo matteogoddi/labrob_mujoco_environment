@@ -459,8 +459,6 @@ Eigen::VectorXd ResidualEstimator::computeResidualWithWBCWrenches(
     const labrob::WholeBodyController& wbc_controller,
     double dt)
 {
-    static Eigen::VectorXd integral_term_ = Eigen::VectorXd::Zero(robot_model_.nv);
-
     auto q = robot_state_to_pinocchio_joint_configuration(robot_model_, robot_state);
     auto v = robot_state_to_pinocchio_joint_velocity(robot_model_, robot_state);
 

@@ -126,6 +126,7 @@ private:
     const pinocchio::Model* full_robot_model_ptr_;  // Pointer to full robot model
     double Ki_;                                     // Observer gain
     Eigen::VectorXd r_;                            // Full body residual vector
+    Eigen::VectorXd integral_term_ = Eigen::VectorXd::Zero(robot_model_.nv);
     Eigen::VectorXd r_w; 
     Eigen::VectorXd r_arm_;                        // Right arm residual vector
     Eigen::VectorXd M_armature_;                   // Motor armature inertias
