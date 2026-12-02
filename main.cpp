@@ -386,6 +386,7 @@ int main(const int argc, const char* argv[]) {
         } else if (a == "--coop_walk") {
             reactiveStanding = false;
             walking_manager.setLipType(labrob::LIP_TYPE::PLIP);
+            walking_manager.setPlannerMode(labrob::PLANNER_MODE::COOPERATIVE);
         } else if (a == "--verbose") {
             verbosePlan = true;
         } else if (useSim == true && a == "--forward") {
@@ -397,6 +398,7 @@ int main(const int argc, const char* argv[]) {
         } else if (a == "--remote") {
             remoteControl = true;
             reactiveStanding = false;   // remote control needs actual walking (implies --coop_walk)
+            walking_manager.setPlannerMode(labrob::PLANNER_MODE::REMOTE_CONTROL);
         } else if (needInterface && netInterface.empty() && a[0] != '-') {
             netInterface = a;
         }
